@@ -1,0 +1,23 @@
+[Unit]
+Description=Basalt Companion
+After=network-online.target
+
+[Service]
+Type=simple
+# Replace `basalt` with the unprivileged Linux user who owns your Basalt-Ada installation.
+# basalt-companion refuses to run as root.
+User=basalt
+Environment=PATH=/home/basalt/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/basalt/.local/bin/basalt-companion \
+  -password /home/basalt/.config/basalt-companion/password.hash \
+  -install-root /home/basalt/basalt \
+  -config /home/basalt/basalt/basalt_config.json
+# Add -basalt-api-key-file /home/basalt/basalt/api-key if Basalt-Ada uses --api-key-file.
+# For trusted LAN HTTP access, add: -listen 0.0.0.0:8055 -private-http
+# For direct HTTPS, add: -listen 0.0.0.0:8055 -cert /path/to/fullchain.pem -key /path/to/privkey.pem
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

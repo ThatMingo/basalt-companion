@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Basalt Companion</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%23090B0D'/%3E%3Cpath d='M6 19L14 6l8 13H6zm8-8.2L10.3 17h7.4L14 10.8z' fill='%23FF7A3D'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="1" y="1" width="26" height="26" rx="6" fill="#0C0F12" stroke="#1E252B"/>
+        <path d="M7 19.5L14 7.5l7 12H7zm7-7.4L10.8 17.5h6.4L14 12.1z" fill="#FF7A3D"/>
+      </svg>
+      <span class="wordmark">Basalt</span>
+      <span class="submark">Companion</span>
+      <span class="ver" id="top-ver" hidden></span>
+    </div>
+
+    <span class="sep" id="nav-sep" hidden></span>
+
+    <nav class="nav" id="primary-nav" aria-label="Control plane sections" hidden>
+      <button type="button" class="nav-tab" data-view="models" aria-current="page">Models</button>
+      <button type="button" class="nav-tab" data-view="studio">Studio</button>
+      <button type="button" class="nav-tab" data-view="config">Config</button>
+      <button type="button" class="nav-tab" data-view="engine">Engine</button>
+    </nav>
+
+    <span class="grow"></span>
+
+    <div class="top-tools" id="top-tools" hidden>
+      <span class="stamp" id="stamp"></span>
+      <a class="btn q sm" id="console-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Basalt UI ↗</a>
+      <button type="button" class="btn q sm" id="btn-refresh">Refresh</button>
+      <button type="button" class="btn q sm" id="btn-logout">Sign out</button>
+    </div>
+  </div>
+</header>
+
+<section id="login-view" class="login-wrap" hidden>
+  <form id="login-form" class="card login-card" method="post" aria-labelledby="login-heading">
+    <div class="k">CONTROL PLANE</div>
+    <h1 id="login-heading">Sign in to Basalt Companion</h1>
+    <p class="dim">Single-user administration for Basalt-Ada. Controls perform real actions on this host.</p>
+
+    <div class="field">
+      <label for="login-password">Administrator password</label>
+      <div class="pw-row">
+        <input id="login-password" name="password" type="password" required autocomplete="current-password" spellcheck="false">
+        <button type="button" class="btn q sm" id="toggle-pw" aria-pressed="false" aria-label="Show password">Show</button>
+      </div>
+    </div>
+
+    <label class="check-row">
+      <input type="checkbox" name="remember" value="1" autocomplete="off">
+      <span>Remember this browser for up to 30 days</span>
+    </label>
+
+    <button type="submit" class="btn primary full" id="login-submit">Sign in</button>
+    <p class="msg-err" id="login-error" role="alert"></p>
+  </form>
+</section>
+
+<main id="app-main" class="app-main" hidden>
+  <!-- Calm Hardware & Health Strip -->
+  <section class="card strip" aria-label="Engine health and hardware telemetry">
+    <div class="strip-cell">
+      <div class="strip-head">
+        <span class="k">ENGINE</span>
+        <span class="pill" id="strip-engine-state">—</span>
+      </div>
+      <div class="strip-val" id="strip-engine-detail">—</div>
+      <div class="strip-actions">
+        <button type="button" class="btn q xs" data-engine-op="start" id="btn-eng-start">Start</button>
+        <button type="button" class="btn q xs" data-engine-op="restart" id="btn-eng-restart">Restart</button>
+        <button type="button" class="btn danger xs" data-engine-op="stop" id="btn-eng-stop">Stop</button>
+      </div>
+    </div>
+
+    <div class="strip-cell">
+      <div class="strip-head">
+        <span class="k">GPU</span>
+        <span class="mono-meta" id="strip-gpu-meta">Probing…</span>
+      </div>
+      <div class="strip-val" id="strip-gpu-name">—</div>
+      <div class="bar-wrap"><div class="bar"><div class="bar-fill accent" id="strip-vram-bar"></div></div><span class="mono-meta" id="strip-vram-text">—</span></div>
+    </div>
+
+    <div class="strip-cell">
+      <div class="strip-head">
+        <span class="k">SYSTEM RAM</span>
+        <span class="mono-meta" id="strip-ram-pct">—</span>
+      </div>
+      <div class="strip-val" id="strip-ram-text">Probing…</div>
+      <div class="bar-wrap"><div class="bar"><div class="bar-fill glass" id="strip-ram-bar"></div></div></div>
+    </div>
+
+    <div class="strip-cell">
+      <div class="strip-head">
+        <span class="k">STORAGE &amp; NVME CACHE</span>
+        <span class="mono-meta" id="strip-disk-free">—</span>
+      </div>
+      <div class="strip-val" id="strip-disk-text">Probing…</div>
+      <div class="bar-wrap"><div class="bar"><div class="bar-fill ok" id="strip-disk-bar"></div></div><span class="mono-meta" id="strip-cache-text">—</span></div>
+    </div>
+  </section>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+
+  <!-- VIEW: MODELS & STORAGE LIBRARY -->
+  <section id="view-models" class="view">
+    <div class="section-bar">
+      <div>
+        <div class="k">MODELS &amp; STORAGE LIBRARY</div>
+        <h2>Local .basalt Packs &amp; Live State</h2>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn q sm" id="btn-filter-loaded" aria-pressed="false">Loaded only</button>
+        <button type="button" class="btn sm" id="btn-trim">Trim Memory</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="Models inventory">
+        <table class="data-table" id="models-table">
+          <thead>
+            <tr>
+              <th scope="col">Model / Pack</th>
+              <th scope="col">Context &amp; KV</th>
+              <th scope="col">Size</th>
+              <th scope="col">Live State</th>
+              <th scope="col" class="num-col">Controls</th>
+            </tr>
+          </thead>
+          <tbody id="models-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <details class="card fold" id="cache-panel">
+      <summary class="fold-head">
+        <span class="k">NVME CONVERSATION CACHE</span>
+        <span class="mono-meta" id="cache-summary">Calculating…</span>
+      </summary>
+      <div class="fold-body" id="cache-list"></div>
+    </details>
+  </section>
+
+  <!-- VIEW: DOWNLOAD & PACK STUDIO -->
+  <section id="view-studio" class="view" hidden>
+    <div class="section-bar">
+      <div>
+        <div class="k">DOWNLOAD &amp; PACK STUDIO</div>
+        <h2>Hugging Face Packs &amp; GGUF Conversion</h2>
+      </div>
+      <div class="btn-row">
+        <span class="mono-meta" id="studio-repo-status"></span>
+        <button type="button" class="btn q sm" id="btn-sync-repo">Sync Converter Tools</button>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <!-- HF Download Card -->
+      <form id="hf-form" class="card pad" aria-labelledby="hf-title">
+        <div class="k">HUGGING FACE</div>
+        <h3 id="hf-title">Download .basalt Pack</h3>
+        <p class="dim sm-text">Runs <code>uv tool run --from huggingface-hub hf download</code> into your configured models folder.</p>
+
+        <div class="field">
+          <label for="hf-repo">Repository (owner/name)</label>
+          <div class="inline-field">
+            <input id="hf-repo" name="repo" type="text" placeholder="jesdga/Qwen4-35B-A3B-Basalt" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+            <button type="button" class="btn q sm" id="btn-hf-list">List files</button>
+          </div>
+        </div>
+
+        <div id="hf-files-box" class="check-list" hidden></div>
+
+        <div class="field">
+          <label for="hf-manual-file">Or enter exact .basalt filename(s) (comma-separated)</label>
+          <input id="hf-manual-file" name="manual" type="text" placeholder="Qwen4-35B-A3B-NVFP4.basalt" autocorrect="off" autocapitalize="none" spellcheck="false">
+        </div>
+
+        <div class="btn-row">
+          <button type="submit" class="btn primary sm" id="btn-hf-download">Start Download</button>
+          <span class="mono-meta" id="hf-msg"></span>
+        </div>
+      </form>
+
+      <!-- Convert.py Wizard Card -->
+      <form id="convert-form" class="card pad" aria-labelledby="conv-title">
+        <div class="k">TOOLS/CONVERT/CONVERT.PY</div>
+        <h3 id="conv-title">Convert GGUF to .basalt</h3>
+        <p class="dim sm-text">Supports multi-part GGUFs, companion n-gram GGUFs (repeated <code>--gguf</code>), <code>--sections-from</code>, and mandatory <code>--dry-run</code> disk verification.</p>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="conv-source">Converter Source</label>
+            <select id="conv-source" name="source">
+              <option value="clone">Shallow clone (state dir)</option>
+              <option value="bundled">Bundled (current/tools/convert)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="conv-scan-dir">Local GGUF Directory</label>
+            <div class="inline-field">
+              <input id="conv-scan-dir" type="text" placeholder="/path/to/ggufs" autocorrect="off" autocapitalize="none" spellcheck="false">
+              <button type="button" class="btn q sm" id="btn-scan-gguf">Scan</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="conv-primary">Primary GGUF (or shard 1 of split model)</label>
+          <input id="conv-primary" name="primary_gguf" type="text" list="gguf-list" placeholder="/path/to/Model-00001-of-00004.gguf" required autocorrect="off" autocapitalize="none" spellcheck="false">
+          <datalist id="gguf-list"></datalist>
+        </div>
+
+        <div class="field">
+          <label for="conv-extra">Companion / Extra GGUFs (one path per line; passed as repeated <code>--gguf</code>)</label>
+          <textarea id="conv-extra" name="extra_ggufs" rows="2" placeholder="Optional companion n-gram GGUF or additional shard path" spellcheck="false"></textarea>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="conv-sections-mode">Vision &amp; Drafter Sections</label>
+            <select id="conv-sections-mode" name="sections_mode">
+              <option value="sections-from">--sections-from existing .basalt</option>
+              <option value="mmproj">--mmproj GGUF</option>
+              <option value="no-vision">--no-vision</option>
+            </select>
+          </div>
+          <div class="field" id="conv-sections-from-wrap">
+            <label for="conv-sections-from">Base .basalt Pack</label>
+            <select id="conv-sections-from" name="sections_from"></select>
+          </div>
+          <div class="field" id="conv-mmproj-wrap" hidden>
+            <label for="conv-mmproj">mmproj GGUF Path</label>
+            <input id="conv-mmproj" name="mmproj" type="text" list="mmproj-list" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <datalist id="mmproj-list"></datalist>
+          </div>
+        </div>
+
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="conv-out">Output Filename (.basalt)</label>
+            <input id="conv-out" name="out_name" type="text" placeholder="MyModel-Q4.basalt" required autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="conv-ple-q">--ple-q (PLE n-gram)</label>
+            <select id="conv-ple-q" name="ple_q">
+              <option value="">Default (omit)</option>
+              <option value="q8_0">q8_0</option>
+              <option value="iq4_nl">iq4_nl</option>
+              <option value="bf16">bf16</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="conv-name">--name (optional)</label>
+            <input id="conv-name" name="name" type="text" placeholder="Display name" spellcheck="false">
+          </div>
+        </div>
+
+        <div class="check-inline">
+          <label class="check-row"><input type="checkbox" id="conv-bf16" name="compat_bf16"><span><code>--compat-bf16</code></span></label>
+          <label class="check-row"><input type="checkbox" id="conv-force" name="force"><span><code>--force</code> (overwrite existing)</span></label>
+        </div>
+
+        <div id="dry-run-box" class="preflight-box" hidden></div>
+
+        <div class="btn-row">
+          <button type="button" class="btn sm" id="btn-convert-dry">1. Dry-Run &amp; Disk Check</button>
+          <button type="submit" class="btn primary sm" id="btn-convert-start" disabled>2. Start Conversion</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- VIEW: VISUAL CONFIG V2 EDITOR -->
+  <section id="view-config" class="view" hidden>
+    <div class="section-bar">
+      <div>
+        <div class="k">BASALT_CONFIG.JSON (V2)</div>
+        <h2>Configuration Editor &amp; Doctor Preflight</h2>
+      </div>
+      <div class="btn-row">
+        <span class="pill warn" id="cfg-lossy-badge" hidden></span>
+        <div class="seg" role="group" aria-label="Editor mode">
+          <button type="button" id="cfg-mode-form" aria-pressed="true">Form</button>
+          <button type="button" id="cfg-mode-raw" aria-pressed="false">Raw JSON</button>
+        </div>
+        <button type="button" class="btn q sm" id="btn-cfg-restore" hidden>Restore .bak</button>
+        <button type="button" class="btn sm" id="btn-cfg-validate">Validate (Doctor)</button>
+        <button type="button" class="btn primary sm" id="btn-cfg-save">Save Config</button>
+      </div>
+    </div>
+
+    <div id="cfg-preflight-box" class="card pad preflight-panel" hidden></div>
+
+    <div id="cfg-form-pane" class="stack">
+      <fieldset class="card pad">
+        <legend class="k">SERVER</legend>
+        <div class="field-grid-4">
+          <div class="field"><label for="cfg-host">host</label><input id="cfg-host" type="text" placeholder="127.0.0.1" spellcheck="false"></div>
+          <div class="field"><label for="cfg-port">port</label><input id="cfg-port" type="text" inputmode="numeric" placeholder="8080"></div>
+          <div class="field"><label for="cfg-max-loaded">max-loaded-models</label><input id="cfg-max-loaded" type="text" inputmode="numeric" placeholder="1"></div>
+          <div class="field"><label for="cfg-model-cache">model-cache-mib</label><input id="cfg-model-cache" type="text" inputmode="numeric" placeholder="0"></div>
+          <div class="field"><label for="cfg-web-host">web-host</label><input id="cfg-web-host" type="text" placeholder="(optional)" spellcheck="false"></div>
+          <div class="field"><label for="cfg-web-port">web-port</label><input id="cfg-web-port" type="text" inputmode="numeric" placeholder="(optional)"></div>
+          <div class="field"><label for="cfg-max-queue">max-queue</label><input id="cfg-max-queue" type="text" inputmode="numeric" placeholder="(unlimited)"></div>
+          <div class="field"><label for="cfg-queue-timeout">queue-timeout (s)</label><input id="cfg-queue-timeout" type="text" inputmode="numeric" placeholder="(unlimited)"></div>
+        </div>
+        <div class="check-inline">
+          <label class="check-row"><input type="checkbox" id="cfg-no-ui"><span><code>no-ui</code> (disable :8080 web console)</span></label>
+          <label class="check-row"><input type="checkbox" id="cfg-lazy"><span><code>lazy</code> (start unloaded)</span></label>
+          <label class="check-row"><input type="checkbox" id="cfg-force-call"><span><code>force-call-on-reopen</code></span></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="card pad">
+        <legend class="k">SHARED ENGINE DEFAULTS</legend>
+        <div class="field-grid-4">
+          <div class="field"><label for="eng-kv">kv</label><input id="eng-kv" type="text" placeholder="int8" spellcheck="false"></div>
+          <div class="field"><label for="eng-max-ctx">max-context</label><input id="eng-max-ctx" type="text" inputmode="numeric" placeholder="262144"></div>
+          <div class="field"><label for="eng-kv-res">kv-resident</label><input id="eng-kv-res" type="text" placeholder="20480" spellcheck="false"></div>
+          <div class="field"><label for="eng-max-run">max-running</label><input id="eng-max-run" type="text" inputmode="numeric" placeholder="1"></div>
+          <div class="field"><label for="eng-vram-res">vram-reserve-mib</label><input id="eng-vram-res" type="text" inputmode="numeric" placeholder="512"></div>
+          <div class="field"><label for="eng-ram-res">ram-reserve-mib</label><input id="eng-ram-res" type="text" inputmode="numeric" placeholder="2048"></div>
+          <div class="field"><label for="eng-ple-io">ple-io</label><select id="eng-ple-io"><option value="">(default)</option><option value="direct">direct</option><option value="ram">ram</option></select></div>
+          <div class="field"><label for="eng-drafter">drafter</label><select id="eng-drafter"><option value="">(default)</option><option value="dmtp">dmtp</option><option value="dflash2">dflash2</option><option value="mtp">mtp</option></select></div>
+          <div class="field"><label for="eng-vision">vision</label><input id="eng-vision" type="text" placeholder="dynamic / off" spellcheck="false"></div>
+          <div class="field"><label for="eng-idle-sleep">idle-sleep (s)</label><input id="eng-idle-sleep" type="text" inputmode="numeric" placeholder="0"></div>
+          <div class="field"><label for="eng-idle-unload">idle-unload (s)</label><input id="eng-idle-unload" type="text" inputmode="numeric" placeholder="0"></div>
+          <div class="field"><label for="eng-conv-disk">conversation-cache-disk-mib</label><input id="eng-conv-disk" type="text" inputmode="numeric" placeholder="0"></div>
+          <div class="field"><label for="eng-conv-dir">conversation-cache-dir</label><input id="eng-conv-dir" type="text" placeholder="(default ~/.cache/basalt)" spellcheck="false"></div>
+          <div class="field"><label for="eng-answer-room">answer-room (0 = lossless)</label><input id="eng-answer-room" type="text" placeholder="0 or auto" spellcheck="false"></div>
+          <div class="field"><label for="eng-relaxed">relaxed-drafting (lossy)</label><input id="eng-relaxed" type="text" placeholder="off / 0.5" spellcheck="false"></div>
+          <div class="field"><label for="eng-tail-skip">route-tail-skip (lossy)</label><input id="eng-tail-skip" type="text" placeholder="off / 1..9" spellcheck="false"></div>
+        </div>
+        <div class="check-inline">
+          <label class="check-row"><input type="checkbox" id="eng-fit-max"><span><code>fit-max-tokens</code></span></label>
+        </div>
+      </fieldset>
+
+      <div class="card pad">
+        <div class="section-bar compact">
+          <span class="k">MODELS</span>
+          <button type="button" class="btn q xs" id="btn-add-model">+ Add Model Entry</button>
+        </div>
+        <div id="cfg-models-list" class="stack"></div>
+      </div>
+    </div>
+
+    <div id="cfg-raw-pane" class="card pad" hidden>
+      <div class="field">
+        <label for="cfg-raw-text">basalt_config.json (JSON / JSONC)</label>
+        <textarea id="cfg-raw-text" class="code-editor" rows="24" spellcheck="false"></textarea>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW: VERSION MANAGER & ENGINE LIFECYCLE -->
+  <section id="view-engine" class="view" hidden>
+    <div class="section-bar">
+      <div>
+        <div class="k">VERSION MANAGER &amp; ENGINE LIFECYCLE</div>
+        <h2>Basalt-Ada Releases, Rollback &amp; Live Logs</h2>
+      </div>
+      <div class="btn-row">
+        <label class="check-row"><input type="checkbox" id="rel-restart-opt" checked><span>Restart engine after switch</span></label>
+        <button type="button" class="btn sm" id="btn-check-releases">Check GitHub Releases</button>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card pad">
+        <div class="k">INSTALLED VERSIONS</div>
+        <div class="install-meta" id="install-meta"></div>
+        <div id="installed-list" class="stack sm-gap"></div>
+      </div>
+
+      <div class="card pad">
+        <div class="k">GITHUB RELEASES (KURRYNDEV13/BASALT-ADA)</div>
+        <p class="dim sm-text" id="releases-note">Release checks are manual/cached and never run during routine refreshes.</p>
+        <div id="releases-list" class="stack sm-gap"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="log-head">
+        <span class="k">LIVE ENGINE LOGS</span>
+        <div class="btn-row">
+          <div class="seg" role="group" aria-label="Log filter">
+            <button type="button" id="log-filter-all" aria-pressed="true">All</button>
+            <button type="button" id="log-filter-warn" aria-pressed="false">Warnings &amp; Errors</button>
+          </div>
+          <button type="button" class="btn q xs" id="btn-log-toggle">Connect</button>
+          <button type="button" class="btn q xs" id="btn-log-clear">Clear</button>
+        </div>
+      </div>
+      <pre class="log-box" id="engine-log" role="log" aria-live="off" tabindex="0"></pre>
+    </div>
+  </section>
+
+  <!-- Detached Background Jobs Tray -->
+  <section id="jobs-tray" class="card" hidden>
+    <div class="log-head">
+      <span class="k">BACKGROUND JOBS</span>
+      <span class="mono-meta" id="jobs-count"></span>
+    </div>
+    <div id="jobs-list" class="jobs-list"></div>
+    <div id="job-stream-wrap" hidden>
+      <div class="log-head sub-head">
+        <span class="mono-meta" id="job-stream-title"></span>
+        <div class="btn-row">
+          <button type="button" class="btn danger xs" id="btn-job-cancel" hidden>Cancel Job</button>
+          <button type="button" class="btn q xs" id="btn-job-close">Hide Logs</button>
+        </div>
+      </div>
+      <pre class="log-box" id="job-log" role="log" aria-live="off"></pre>
+    </div>
+  </section>
+</main>
+
+<!-- Native Modal Dialog for Confirmations -->
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h1 id="confirm-title"></h1>
+  <p id="confirm-details" class="dim"></p>
+  <ul id="confirm-warnings" class="warn-list" hidden></ul>
+  <div id="confirm-paths-wrap" hidden>
+    <div class="k">EXACT PATHS</div>
+    <pre id="confirm-paths" class="path-list"></pre>
+  </div>
+  <form method="dialog" class="dialog-actions">
+    <button type="submit" class="btn q" value="cancel" autofocus>Cancel</button>
+    <button type="submit" class="btn primary" value="confirm" id="confirm-ok">Confirm</button>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+<script src="views.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+# Compiled binaries
+basalt-companion
+companion
+
+# Credentials, secrets, and local backups
+*.hash
+password.hash*
+api-key
+.env
+*.pem
+*.key
+*.bak
+
+# OS and scratch files
+.DS_Store
+*.tmp
+scratch/
