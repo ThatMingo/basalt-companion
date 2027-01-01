@@ -248,6 +248,99 @@ code {
 .btn.xs { min-height: 26px; padding: 0 9px; font-size: var(--fs-meta); border-radius: 6px; }
 .btn:disabled { opacity: 0.36; cursor: default; }
 
+/* ---------- Icon buttons & instant Basalt tooltips ---------- */
+.icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  flex: none;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.icon-btn .ic {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon-btn:hover:not(:disabled),
+.icon-btn:focus-visible {
+  border-color: var(--basalt-500);
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.03);
+}
+.icon-btn.danger {
+  color: var(--fg-3);
+}
+.icon-btn.danger:hover:not(:disabled),
+.icon-btn.danger:focus-visible {
+  border-color: rgba(217, 58, 91, 0.5);
+  color: #EB6E87;
+  background: rgba(217, 58, 91, 0.08);
+}
+.icon-btn.ghost {
+  width: 26px;
+  height: 26px;
+  border-color: transparent;
+  color: var(--fg-3);
+}
+.icon-btn.ghost:hover:not(:disabled),
+.icon-btn.ghost:focus-visible {
+  border-color: rgba(217, 58, 91, 0.45);
+  color: #EB6E87;
+  background: rgba(217, 58, 91, 0.08);
+}
+.icon-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: #090B0D;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.85);
+  font: 500 11px/1 var(--font-mono);
+  color: var(--fg-2);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease;
+}
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+.strip-actions [data-tip]::after {
+  bottom: auto;
+  top: calc(100% + 7px);
+}
+.strip-actions [data-tip]:first-child::after {
+  left: 0;
+  transform: none;
+}
+
 /* ---------- Basalt-Ada inline text toggles (.tog) ---------- */
 .tog {
   display: inline-flex;
@@ -545,7 +638,7 @@ fieldset.section-block > :not(legend) { clear: both; }
 }
 .data-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
 .data-table thead th {
-  padding: 0 14px 10px 0;
+  padding: 0 24px 10px 0;
   color: var(--fg-3);
   font: 400 var(--fs-meta)/1 var(--font-sans);
   border-bottom: 1px solid var(--line);
@@ -554,13 +647,19 @@ fieldset.section-block > :not(legend) { clear: both; }
 .data-table thead th:first-child { padding-left: 12px; }
 .data-table thead th.num-col { text-align: right; padding-right: 12px; }
 .data-table tbody td {
-  padding: 14px 14px 14px 0;
+  padding: 14px 24px 14px 0;
   border-bottom: 1px solid var(--line-soft);
   vertical-align: middle;
   font-size: var(--fs-body);
 }
 .data-table tbody td:first-child { padding-left: 12px; }
 .data-table tbody td:last-child { padding-right: 12px; }
+#models-table th:nth-child(1) { width: 36%; }
+#models-table th:nth-child(2) { width: 12%; }
+#models-table th:nth-child(3) { width: 11%; }
+#models-table th:nth-child(4) { width: 19%; }
+#models-table th:nth-child(5) { width: 9%; }
+#models-table th:nth-child(6) { width: 13%; }
 .data-table tbody td.num { white-space: nowrap; color: var(--fg); }
 .data-table tbody tr:hover td { background: rgba(255, 255, 255, 0.024); }
 .data-table tbody tr:hover td:first-child { border-radius: 6px 0 0 6px; }
@@ -660,9 +759,14 @@ fieldset.section-block > :not(legend) { clear: both; }
   flex: none;
 }
 
-/* NVMe Conversation Cache budget fill meter (inline in Models table & orphan rows) */
+/* Conversation Cache budget fill meter (inline in Models table & orphan rows) */
+.cache-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .cache-meter {
-  width: 190px;
+  width: 196px;
   display: flex;
   flex-direction: column;
   gap: 6px;

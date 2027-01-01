@@ -223,7 +223,7 @@ func CustomCacheDirs(doc map[string]any) []string {
 	return dirs
 }
 
-// ConversationCacheDiskBudgets extracts engine.conversation-cache-disk-mib (default per-model NVMe
+// ConversationCacheDiskBudgets extracts engine.conversation-cache-disk-mib (default per-model
 // disk cache budget in bytes) and any per-model overrides keyed by resolved absolute .basalt path.
 func ConversationCacheDiskBudgets(doc map[string]any, configPath string) (defaultBytes uint64, perModel map[string]uint64) {
 	perModel = make(map[string]uint64)

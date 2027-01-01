@@ -59,7 +59,7 @@ type Snapshot struct {
 	CacheEntries    []CacheEntry `json:"cache_entries,omitempty"`
 }
 
-// Probe runs GPU, RAM, filesystem, and NVMe conversation cache sizing probes in parallel.
+// Probe runs GPU, RAM, filesystem, and conversation cache sizing probes in parallel.
 func Probe(ctx context.Context, modelsDir string, extraCacheDirs []string) Snapshot {
 	var (
 		wg   sync.WaitGroup

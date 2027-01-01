@@ -74,9 +74,15 @@
         <span class="mono-meta" id="strip-load-text"></span>
       </div>
       <div class="strip-actions">
-        <button type="button" class="btn q xs" data-engine-op="start" id="btn-eng-start">Start</button>
-        <button type="button" class="btn q xs" data-engine-op="restart" id="btn-eng-restart">Restart</button>
-        <button type="button" class="btn danger xs" data-engine-op="stop" id="btn-eng-stop">Stop</button>
+        <button type="button" class="icon-btn" data-engine-op="start" id="btn-eng-start" data-tip="Start engine" aria-label="Start engine">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.2 12.2 8 5 12.8z"/></svg>
+        </button>
+        <button type="button" class="icon-btn" data-engine-op="restart" id="btn-eng-restart" data-tip="Restart engine" aria-label="Restart engine">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8.8a5.2 5.2 0 1 1-1.3-4.5L13.5 6M13.5 2.8V6h-3.2"/></svg>
+        </button>
+        <button type="button" class="icon-btn danger" data-engine-op="stop" id="btn-eng-stop" data-tip="Stop engine" aria-label="Stop engine">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
+        </button>
       </div>
     </div>
 
@@ -106,7 +112,7 @@
 
     <div class="strip-cell">
       <div class="strip-head">
-        <span class="k">STORAGE &amp; NVME CACHE</span>
+        <span class="k">STORAGE &amp; CACHE</span>
         <span class="mono-meta" id="strip-disk-free">—</span>
       </div>
       <div class="strip-metric">
@@ -145,8 +151,8 @@
               <th scope="col">Model / Pack</th>
               <th scope="col">Context &amp; KV</th>
               <th scope="col">Pack Size</th>
-              <th scope="col">NVMe Cache</th>
-              <th scope="col">Live State</th>
+              <th scope="col">Cache</th>
+              <th scope="col">Status</th>
               <th scope="col" class="num-col">Controls</th>
             </tr>
           </thead>
@@ -157,7 +163,7 @@
 
     <details class="fold" id="cache-panel" open hidden>
       <summary class="fold-head">
-        <span class="fold-title"><span class="chev" aria-hidden="true"></span><span class="k">ORPHANED &amp; EXTRA NVME CACHES</span></span>
+        <span class="fold-title"><span class="chev" aria-hidden="true"></span><span class="k">ORPHANED &amp; EXTRA CACHES</span></span>
         <span class="mono-meta" id="cache-summary"></span>
       </summary>
       <div class="fold-body" id="cache-list"></div>
@@ -363,7 +369,7 @@
       <details class="fold">
         <summary class="fold-head">
           <span class="fold-title"><span class="chev" aria-hidden="true"></span><span class="k">ADVANCED ENGINE &amp; MEMORY TUNING</span></span>
-          <span class="mono-meta">reserves, NVMe cache, idle timers, speed/lossy flags</span>
+          <span class="mono-meta">reserves, disk cache, idle timers, speed/lossy flags</span>
         </summary>
         <div class="fold-body">
           <div class="field-grid-4">

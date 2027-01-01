@@ -2,6 +2,8 @@
 window.BCViews = (() => {
   const { $, esc, fmtBytes, fmtTokens, state, api, showNotice, confirmAction, refreshOverview, refreshHardware, watchJob, scheduleNextPoll } = window.BC;
 
+  const ICO_TRASH = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.5h10.4M6 4.5V3.2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.3M4.5 4.5l.6 8.3a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.3M6.8 7.2v4.1M9.2 7.2v4.1"/></svg>';
+
   let cfgMode = 'form';
   let cfgDoc = null;
   let lastDryRunOK = false;
@@ -72,8 +74,8 @@ window.BCViews = (() => {
         ? `Clear live conversation cache for ${awake.length} loaded models?`
         : `Clear live conversation cache for ${packName || awake[0] || 'loaded model'}?`,
       details: multi
-        ? `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and NVMe conversation cache for all loaded & awake models (${awake.join(', ')}) without unloading. In-flight requests are untouched.`
-        : `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and NVMe conversation cache${diskNote} without unloading the model. In-flight requests are untouched.`,
+        ? `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and disk conversation cache for all loaded & awake models (${awake.join(', ')}) without unloading. In-flight requests are untouched.`
+        : `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and disk conversation cache${diskNote} without unloading the model. In-flight requests are untouched.`,
       warnings: multi ? ['Basalt-Ada\'s /v1/cache/clear applies to every currently loaded & awake model.'] : [],
       okLabel: 'Clear Cache',
       danger: true,
@@ -110,7 +112,7 @@ window.BCViews = (() => {
         }
       : {
           title: `Clear conversation cache for ${packName || hash}?`,
-          details: `Frees ${fmtBytes(bytes || 0)} of saved NVMe conversation states. Keeps engine.log and the model pack intact. This cannot be undone.`,
+          details: `Frees ${fmtBytes(bytes || 0)} of saved conversation cache. Keeps engine.log and the model pack intact. This cannot be undone.`,
           paths: [targetPath],
           okLabel: 'Clear Cache',
           danger: true,
@@ -182,7 +184,6 @@ window.BCViews = (() => {
         if (stVal === 'loaded' && !live.asleep) {
           btns.push(`<button type="button" class="btn q xs" data-m-act="sleep" data-m-id="${esc(modelID)}">Sleep</button>`);
           btns.push(`<button type="button" class="btn q xs" data-m-act="unload" data-m-id="${esc(modelID)}">Unload</button>`);
-          btns.push(`<button type="button" class="btn q xs" data-m-live-cache="${esc(p.cache_hash || '')}" data-m-name="${esc(modelID)}">Clear Cache</button>`);
         } else if (live.asleep) {
           btns.push(`<button type="button" class="btn xs" data-m-act="wake" data-m-id="${esc(modelID)}">Wake</button>`);
           btns.push(`<button type="button" class="btn q xs" data-m-act="unload" data-m-id="${esc(modelID)}">Unload</button>`);
@@ -192,10 +193,17 @@ window.BCViews = (() => {
       } else if (!p.configured && p.valid) {
         btns.push(`<button type="button" class="btn xs" data-m-add="${esc(p.path)}">Add to Config</button>`);
       }
-      if (!active && p.cache_hash && convBytes > 0) {
-        btns.push(`<button type="button" class="btn q xs" data-m-clear-cache="${esc(p.cache_hash)}" data-m-name="${esc(modelID)}">Clear Cache</button>`);
-      }
       btns.push(`<button type="button" class="btn danger xs" data-m-del="${esc(p.path)}">Delete</button>`);
+
+      let trashBtn = '';
+      if (stVal === 'loaded' && !live?.asleep) {
+        trashBtn = `<button type="button" class="icon-btn ghost" data-m-live-cache="${esc(p.cache_hash || '')}" data-m-name="${esc(modelID)}" data-tip="Clear cache" aria-label="Clear cache">${ICO_TRASH}</button>`;
+      } else if (active && p.cache_hash && convBytes > 0) {
+        const why = live?.asleep ? 'Wake or unload to clear cache' : 'Wait for load to clear cache';
+        trashBtn = `<button type="button" class="icon-btn ghost" disabled data-tip="${esc(why)}" aria-label="${esc(why)}">${ICO_TRASH}</button>`;
+      } else if (!active && p.cache_hash && convBytes > 0) {
+        trashBtn = `<button type="button" class="icon-btn ghost" data-m-clear-cache="${esc(p.cache_hash)}" data-m-name="${esc(modelID)}" data-tip="Clear cache" aria-label="Clear cache">${ICO_TRASH}</button>`;
+      }
 
       let cacheCell = '<span class="mono-meta">—</span>';
       if (cacheEntry) {
@@ -207,15 +215,15 @@ window.BCViews = (() => {
           const usedLabel = (convBytes >= (1024 ** 3) && budgetBytes >= (1024 ** 3))
             ? (convBytes / (1024 ** 3)).toFixed(1)
             : fmtBytes(convBytes);
-          cacheCell = `<div class="cache-meter" title="${esc(cacheTip)} (${fmtBytes(convBytes)} / ${fmtBytes(budgetBytes)}, ${pctRounded}%)">
+          cacheCell = `<div class="cache-cell"><div class="cache-meter" title="${esc(cacheTip)} (${fmtBytes(convBytes)} / ${fmtBytes(budgetBytes)}, ${pctRounded}%)">
             <div class="cache-meter-head">
               <span>${usedLabel} <span class="u">/ ${fmtBytes(budgetBytes)}</span></span>
               <span class="cache-meter-pct${warnCls}">${pctRounded}%</span>
             </div>
             <div class="bar4"><i class="${pct >= 85 ? 'warn' : ''}" style="width:${pct.toFixed(1)}%"></i></div>
-          </div>`;
+          </div>${trashBtn}</div>`;
         } else if (convBytes > 0 || totalCacheBytes > 0) {
-          cacheCell = `<span class="cache-size-plain" title="${esc(cacheTip)}">${fmtBytes(convBytes || totalCacheBytes)}</span>`;
+          cacheCell = `<div class="cache-cell"><span class="cache-size-plain" title="${esc(cacheTip)}">${fmtBytes(convBytes || totalCacheBytes)}</span>${trashBtn}</div>`;
         }
       } else if (!state.hardware) {
         cacheCell = '<span class="mono-meta">…</span>';
@@ -270,7 +278,7 @@ window.BCViews = (() => {
     const list = $('cache-list');
     if (!hw || !panel) return;
     const packHashes = new Set((state.overview?.packs || []).map((p) => p.cache_hash).filter(Boolean));
-    // Active packs display their NVMe cache bars inline in the Models table; only surface this panel
+    // Active packs display their cache bars inline in the Models table; only surface this panel
     // when orphaned or custom external cache directories exist on disk.
     const extras = (hw.cache_breakdown || []).filter((c) => c.orphaned || !packHashes.has(c.key));
     if (!extras.length) {
@@ -408,7 +416,7 @@ window.BCViews = (() => {
         warnings,
         okLabel: 'Delete',
         danger: true,
-        extraCheck: cacheEntry ? { label: `Also delete NVMe conversation cache (${fmtBytes(cacheEntry.bytes)})`, defaultChecked: true } : null,
+        extraCheck: cacheEntry ? { label: `Also delete conversation cache (${fmtBytes(cacheEntry.bytes)})`, defaultChecked: true } : null,
       });
       if (!confirmed) return;
       try {
