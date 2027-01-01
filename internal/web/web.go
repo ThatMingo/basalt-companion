@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-//go:embed assets/*
+//go:embed assets
 var rawAssets embed.FS
 
 // Handler serves the embedded Basalt Companion frontend assets.

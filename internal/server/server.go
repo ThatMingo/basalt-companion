@@ -322,6 +322,44 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) liveModelsForCheck(ctx context.Context) ([]basalt.ModelEntry, error) {
+	ms, err := s.basalt.Models(ctx)
+	if err == nil {
+		return ms, nil
+	}
+	if st, stErr := s.basalt.Status(ctx); stErr == nil && st != nil {
+		return st.Models, nil
+	}
+	return nil, err
+}
+
+func matchLiveModel(pk pack.Pack, refs []string, liveModels []basalt.ModelEntry) *basalt.ModelEntry {
+	cands := make([]string, 0, len(refs)+2)
+	cands = append(cands, refs...)
+	cands = append(cands, pk.Name, pk.ID)
+	for i := range liveModels {
+		if slices.Contains(cands, liveModels[i].ID) {
+			return &liveModels[i]
+		}
+	}
+	return nil
+}
+
+func activeModelState(lm *basalt.ModelEntry) (string, bool) {
+	if lm == nil {
+		return "", false
+	}
+	if lm.Asleep {
+		return "asleep", true
+	}
+	switch lm.Status.Value {
+	case "loaded", "loading", "starting":
+		return lm.Status.Value, true
+	default:
+		return lm.Status.Value, false
+	}
+}
+
 func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	doc, _, _ := config.Load(s.opts.ConfigPath)
@@ -330,9 +368,11 @@ func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
 
 	snap := s.opts.HardwareProbe(ctx, modelsDir, extraCacheDirs)
 
+	refs := map[string][]string{}
 	var refPaths []string
 	if doc != nil {
-		for p := range config.ReferencedModels(doc, s.opts.ConfigPath) {
+		refs = config.ReferencedModels(doc, s.opts.ConfigPath)
+		for p := range refs {
 			refPaths = append(refPaths, p)
 		}
 	}
@@ -345,22 +385,58 @@ func (s *Server) handleHardware(w http.ResponseWriter, r *http.Request) {
 			packByHash[pk.CacheHash] = pk
 		}
 	}
+	liveModels, _ := s.liveModelsForCheck(ctx)
+	defaultDiskBudget, perModelDiskBudget := config.ConversationCacheDiskBudgets(doc, s.opts.ConfigPath)
 
 	type CacheBreakdown struct {
-		Key       string `json:"key"`
-		Path      string `json:"path"`
-		Bytes     uint64 `json:"bytes"`
-		PackName  string `json:"pack_name,omitempty"`
-		Orphaned  bool   `json:"orphaned"`
-		Deletable bool   `json:"deletable"`
+		Key                string `json:"key"`
+		Path               string `json:"path"`
+		Bytes              uint64 `json:"bytes"`
+		ConversationsPath  string `json:"conversations_path,omitempty"`
+		ConversationsBytes uint64 `json:"conversations_bytes"`
+		BudgetBytes        uint64 `json:"budget_bytes,omitempty"`
+		PackName           string `json:"pack_name,omitempty"`
+		PackPath           string `json:"pack_path,omitempty"`
+		Orphaned           bool   `json:"orphaned"`
+		ActiveModel        bool   `json:"active_model,omitempty"`
+		ActiveState        string `json:"active_state,omitempty"`
+		LiveClearable      bool   `json:"live_clearable,omitempty"`
+		Clearable          bool   `json:"clearable"`
+		Deletable          bool   `json:"deletable"`
 	}
 	var breakdown []CacheBreakdown
 	for _, ce := range snap.CacheEntries {
-		cb := CacheBreakdown{Key: ce.Key, Path: ce.Path, Bytes: ce.Bytes}
+		cb := CacheBreakdown{
+			Key:                ce.Key,
+			Path:               ce.Path,
+			Bytes:              ce.Bytes,
+			ConversationsBytes: ce.ConversationsBytes,
+		}
 		if pk, ok := packByHash[ce.Key]; ok {
 			cb.PackName = pk.Name
+			cb.PackPath = pk.Path
+			cb.ConversationsPath = filepath.Join(ce.Path, "conversations")
+			budget := defaultDiskBudget
+			if override, hasOverride := perModelDiskBudget[filepath.Clean(pk.Path)]; hasOverride {
+				budget = override
+			}
+			cb.BudgetBytes = budget
+			if lm := matchLiveModel(pk, refs[filepath.Clean(pk.Path)], liveModels); lm != nil {
+				if st, active := activeModelState(lm); active {
+					cb.ActiveModel = true
+					cb.ActiveState = st
+					if st == "loaded" {
+						cb.LiveClearable = true
+					}
+				}
+			}
+			if !cb.ActiveModel && cb.ConversationsBytes > 0 {
+				cb.Clearable = true
+				cb.Deletable = true
+			}
 		} else if !strings.HasPrefix(ce.Key, "custom:") && len(ce.Key) == 16 {
 			cb.Orphaned = true
+			cb.Clearable = true
 			cb.Deletable = true
 		}
 		breakdown = append(breakdown, cb)
@@ -468,6 +544,8 @@ func (s *Server) handleModelAction(w http.ResponseWriter, r *http.Request) {
 		res, err = s.basalt.Wake(ctx, body.Model)
 	case "trim":
 		res, err = s.basalt.Trim(ctx)
+	case "clear_cache":
+		res, err = s.basalt.ClearCache(ctx)
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown model action")
 		return
@@ -564,23 +642,67 @@ func (s *Server) handleDeleteCache(w http.ResponseWriter, r *http.Request) {
 	}
 	doc, _, _ := config.Load(s.opts.ConfigPath)
 	modelsDir := s.resolvedModelsDir(doc)
+	refsMap := map[string][]string{}
 	var refPaths []string
 	if doc != nil {
-		for p := range config.ReferencedModels(doc, s.opts.ConfigPath) {
+		refsMap = config.ReferencedModels(doc, s.opts.ConfigPath)
+		for p := range refsMap {
 			refPaths = append(refPaths, p)
 		}
 	}
+
+	var matchedPack *pack.Pack
 	for _, pk := range pack.Scan([]string{modelsDir}, refPaths) {
 		if pk.CacheHash == body.Hash {
-			writeErr(w, http.StatusConflict, fmt.Sprintf("cache %s belongs to local pack %q and is not orphaned", body.Hash, pk.Name))
-			return
+			cp := pk
+			matchedPack = &cp
+			break
 		}
 	}
+
+	// Active pack: clear only conversations/ (preserving engine.log), refusing if model is loaded/loading/asleep.
+	if matchedPack != nil {
+		liveModels, liveErr := s.liveModelsForCheck(r.Context())
+		if liveErr != nil {
+			if s.opts.Engine != nil && s.opts.Engine.Status(r.Context()).Active == "active" {
+				writeErr(w, http.StatusConflict, fmt.Sprintf("cannot verify whether model %q is loaded while Basalt-Ada is running; verify Basalt-Ada connection or stop it first", matchedPack.Name))
+				return
+			}
+		} else {
+			refs := refsMap[filepath.Clean(matchedPack.Path)]
+			if lm := matchLiveModel(*matchedPack, refs, liveModels); lm != nil {
+				if st, active := activeModelState(lm); active {
+					writeErr(w, http.StatusConflict, fmt.Sprintf("model %q is currently %s; unload it before clearing its conversation cache", lm.ID, st))
+					return
+				}
+			}
+		}
+		convPath, err := pack.ClearConversationCache(s.opts.CacheRoot, body.Hash)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"deleted": body.Hash,
+			"mode":    "conversations",
+			"pack":    matchedPack.Name,
+			"path":    convPath,
+		})
+		return
+	}
+
+	// Orphaned cache directory: remove the entire <hash> directory.
 	if err := pack.DeleteCacheDir(s.opts.CacheRoot, body.Hash); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": body.Hash})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"deleted": body.Hash,
+		"mode":    "orphan",
+		"path":    filepath.Join(filepath.Clean(s.opts.CacheRoot), body.Hash),
+	})
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {

@@ -105,7 +105,7 @@ func TestInspectSingleMultiMissingAndDelete(t *testing.T) {
 		}
 	}
 
-	// Cache dir delete
+	// Cache dir delete (orphan) and conversation-only clear (active pack)
 	cacheRoot := t.TempDir()
 	orphan := filepath.Join(cacheRoot, "0123456789abcdef")
 	_ = os.MkdirAll(filepath.Join(orphan, "conversations"), 0o755)
@@ -117,5 +117,33 @@ func TestInspectSingleMultiMissingAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatal("expected orphan cache dir removed")
+	}
+
+	activeCache := filepath.Join(cacheRoot, "fedcba9876543210")
+	convDir := filepath.Join(activeCache, "conversations")
+	engLog := filepath.Join(activeCache, "engine.log")
+	_ = os.MkdirAll(convDir, 0o755)
+	_ = os.WriteFile(filepath.Join(convDir, "turn.bin"), []byte("cached kv"), 0o644)
+	_ = os.WriteFile(engLog, []byte("engine started\n"), 0o644)
+
+	if _, err := ClearConversationCache(cacheRoot, "../escape"); err == nil {
+		t.Fatal("expected traversal key to fail in ClearConversationCache")
+	}
+	gotConv, err := ClearConversationCache(cacheRoot, "fedcba9876543210")
+	if err != nil {
+		t.Fatalf("ClearConversationCache: %v", err)
+	}
+	if gotConv != convDir {
+		t.Fatalf("expected conv path %q, got %q", convDir, gotConv)
+	}
+	if _, err := os.Stat(convDir); !os.IsNotExist(err) {
+		t.Fatal("expected conversations/ directory removed")
+	}
+	if _, err := os.Stat(engLog); err != nil {
+		t.Fatalf("expected engine.log preserved, got: %v", err)
+	}
+	// Idempotent when conversations/ is already absent
+	if _, err := ClearConversationCache(cacheRoot, "fedcba9876543210"); err != nil {
+		t.Fatalf("expected idempotent ClearConversationCache, got: %v", err)
 	}
 }

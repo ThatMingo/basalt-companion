@@ -30,6 +30,103 @@ window.BCViews = (() => {
     return out;
   }
 
+  function isLiveActive(live) {
+    if (!live) return false;
+    if (live.asleep) return true;
+    const st = live.status?.value;
+    return st === 'loaded' || st === 'loading' || st === 'starting';
+  }
+
+  function liveActiveLabel(live) {
+    if (!live) return '';
+    if (live.asleep) return 'asleep';
+    return live.status?.value || '';
+  }
+
+  function cacheEntryForHash(hash) {
+    if (!hash) return null;
+    return (state.hardware?.cache_breakdown || []).find((c) => c.key === hash) || null;
+  }
+
+  function loadedAwakeModels() {
+    const out = [];
+    for (const p of (state.overview?.packs || [])) {
+      if (p.live?.status?.value === 'loaded' && !p.live.asleep) {
+        out.push(p.live.id || p.name);
+      }
+    }
+    for (const lm of (state.overview?.unmatched_live || [])) {
+      if (lm.status?.value === 'loaded' && !lm.asleep && !out.includes(lm.id)) {
+        out.push(lm.id);
+      }
+    }
+    return out;
+  }
+
+  async function confirmAndClearLiveCache({ packName, bytes }) {
+    const awake = loadedAwakeModels();
+    const multi = awake.length > 1;
+    const diskNote = bytes > 0 ? ` (~${fmtBytes(bytes)} on disk)` : '';
+    const confirmed = await confirmAction({
+      title: multi
+        ? `Clear live conversation cache for ${awake.length} loaded models?`
+        : `Clear live conversation cache for ${packName || awake[0] || 'loaded model'}?`,
+      details: multi
+        ? `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and NVMe conversation cache for all loaded & awake models (${awake.join(', ')}) without unloading. In-flight requests are untouched.`
+        : `Calls Basalt-Ada's native POST /v1/cache/clear to safely empty both the RAM and NVMe conversation cache${diskNote} without unloading the model. In-flight requests are untouched.`,
+      warnings: multi ? ['Basalt-Ada\'s /v1/cache/clear applies to every currently loaded & awake model.'] : [],
+      okLabel: 'Clear Cache',
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      const res = await api('models/action', { method: 'POST', body: { action: 'clear_cache' } });
+      const r = res?.result || {};
+      const parts = [];
+      if (r.disk_mib > 0 || r.disk_conversations > 0) {
+        parts.push(`${r.disk_conversations || 0} disk (${fmtBytes((r.disk_mib || 0) * 1024 * 1024)})`);
+      }
+      if (r.ram_mib > 0 || r.conversations > 0) {
+        parts.push(`${r.conversations || 0} RAM (${fmtBytes((r.ram_mib || 0) * 1024 * 1024)})`);
+      }
+      showNotice(parts.length
+        ? `Cleared live conversation cache via Basalt-Ada: ${parts.join(' · ')}.`
+        : 'Cleared live conversation cache via Basalt-Ada.', false);
+      await refreshOverview(true);
+      await refreshHardware();
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  }
+
+  async function confirmAndClearCache({ hash, packName, orphaned, targetPath, bytes }) {
+    const confirmed = await confirmAction(orphaned
+      ? {
+          title: `Remove orphaned cache ${hash}?`,
+          details: `Frees ${fmtBytes(bytes || 0)}. No local .basalt pack matches this cache folder. The entire directory will be removed permanently.`,
+          paths: [targetPath],
+          okLabel: 'Remove',
+          danger: true,
+        }
+      : {
+          title: `Clear conversation cache for ${packName || hash}?`,
+          details: `Frees ${fmtBytes(bytes || 0)} of saved NVMe conversation states. Keeps engine.log and the model pack intact. This cannot be undone.`,
+          paths: [targetPath],
+          okLabel: 'Clear Cache',
+          danger: true,
+        });
+    if (!confirmed) return;
+    try {
+      await api('storage/cache/delete', { method: 'POST', body: { hash } });
+      showNotice(orphaned
+        ? `Removed orphaned cache ${hash} (${fmtBytes(bytes || 0)} freed).`
+        : `Cleared conversation cache for ${packName || hash} (${fmtBytes(bytes || 0)} freed).`, false);
+      await refreshHardware();
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  }
+
   function renderAll() {
     renderModels();
     renderStudioMeta();
@@ -44,42 +141,48 @@ window.BCViews = (() => {
     const tbody = $('models-tbody');
     const packs = ov.packs || [];
     const unmatched = ov.unmatched_live || [];
-    const cacheByHash = {};
-    for (const c of (state.hardware?.cache_breakdown || [])) {
-      cacheByHash[c.key] = c.bytes;
-    }
 
     const rows = [];
     for (const p of packs) {
       const live = p.live;
       const stVal = live?.status?.value || (p.configured ? 'offline' : 'unconfigured');
-      const isLoaded = stVal === 'loaded' || stVal === 'loading' || live?.asleep;
-      if (state.loadedOnly && !isLoaded) continue;
+      const active = isLiveActive(live);
+      if (state.loadedOnly && !active) continue;
 
       const modelID = live?.id || (p.config_aliases && p.config_aliases[0]) || p.name;
       const ctx = live?.context_length || live?.meta?.n_ctx || 0;
       const kv = live?.basalt?.kv || '';
-      const chips = [];
-      if (p.arch) chips.push(`<span class="chip">${esc(p.arch)}</span>`);
-      if (p.has_vision) chips.push(`<span class="chip">vision</span>`);
-      if (p.drafter) chips.push(`<span class="chip">${esc(p.drafter)}</span>`);
-      if (p.part_count > 1) chips.push(`<span class="chip">${p.part_count} parts</span>`);
-      if (!p.valid) chips.push(`<span class="chip err">${esc(p.error || 'invalid')}</span>`);
-      if (!p.configured) chips.push(`<span class="chip warn">not in config</span>`);
 
-      let pillCls = '';
+      const facts = [];
+      if (p.arch) facts.push(`<span>${esc(p.arch)}</span>`);
+      if (p.has_vision) facts.push('<span>vision</span>');
+      if (p.drafter) facts.push(`<span>${esc(p.drafter)}</span>`);
+      if (p.part_count > 1) facts.push(`<span>${p.part_count} parts</span>`);
+      const factsHtml = facts.length ? `<span class="fx">${facts.join('')}</span>` : '';
+
+      const tags = [];
+      if (!p.valid) tags.push(`<span class="tag err">${esc(p.error || 'invalid')}</span>`);
+      if (!p.configured) tags.push('<span class="tag warn">not in config</span>');
+
+      let stCls = '';
       let stateText = stVal;
-      if (live?.asleep) { pillCls = 'warn'; stateText = 'asleep'; }
-      else if (stVal === 'loaded') { pillCls = 'ok'; stateText = 'loaded'; }
-      else if (stVal === 'loading' || stVal === 'starting') { pillCls = 'warn'; }
-      else if (stVal === 'failed') { pillCls = 'err'; }
+      if (live?.asleep) { stCls = 'warn'; stateText = 'asleep'; }
+      else if (stVal === 'loaded') { stCls = 'ok'; stateText = 'loaded'; }
+      else if (stVal === 'loading' || stVal === 'starting') { stCls = 'warn'; }
+      else if (stVal === 'failed') { stCls = 'err'; }
       if (live?.parked_mib) stateText += ` · parked ${live.parked_mib} MiB`;
+
+      const cacheEntry = cacheEntryForHash(p.cache_hash);
+      const convBytes = cacheEntry?.conversations_bytes || 0;
+      const totalCacheBytes = cacheEntry?.bytes || 0;
+      const budgetBytes = cacheEntry?.budget_bytes || 0;
 
       const btns = [];
       if (live) {
         if (stVal === 'loaded' && !live.asleep) {
           btns.push(`<button type="button" class="btn q xs" data-m-act="sleep" data-m-id="${esc(modelID)}">Sleep</button>`);
           btns.push(`<button type="button" class="btn q xs" data-m-act="unload" data-m-id="${esc(modelID)}">Unload</button>`);
+          btns.push(`<button type="button" class="btn q xs" data-m-live-cache="${esc(p.cache_hash || '')}" data-m-name="${esc(modelID)}">Clear Cache</button>`);
         } else if (live.asleep) {
           btns.push(`<button type="button" class="btn xs" data-m-act="wake" data-m-id="${esc(modelID)}">Wake</button>`);
           btns.push(`<button type="button" class="btn q xs" data-m-act="unload" data-m-id="${esc(modelID)}">Unload</button>`);
@@ -89,31 +192,67 @@ window.BCViews = (() => {
       } else if (!p.configured && p.valid) {
         btns.push(`<button type="button" class="btn xs" data-m-add="${esc(p.path)}">Add to Config</button>`);
       }
+      if (!active && p.cache_hash && convBytes > 0) {
+        btns.push(`<button type="button" class="btn q xs" data-m-clear-cache="${esc(p.cache_hash)}" data-m-name="${esc(modelID)}">Clear Cache</button>`);
+      }
       btns.push(`<button type="button" class="btn danger xs" data-m-del="${esc(p.path)}">Delete</button>`);
 
-      const cacheBytes = p.cache_hash ? cacheByHash[p.cache_hash] : 0;
-      const cacheSz = cacheBytes ? `<div class="mono-meta">+ ${fmtBytes(cacheBytes)} cache</div>` : '';
+      let cacheCell = '<span class="mono-meta">—</span>';
+      if (cacheEntry) {
+        const cacheTip = cacheEntry.conversations_path || cacheEntry.path || '';
+        if (budgetBytes > 0) {
+          const pct = Math.min(100, (convBytes / budgetBytes) * 100);
+          const pctRounded = Math.round(pct);
+          const warnCls = pct >= 85 ? ' warn' : '';
+          const usedLabel = (convBytes >= (1024 ** 3) && budgetBytes >= (1024 ** 3))
+            ? (convBytes / (1024 ** 3)).toFixed(1)
+            : fmtBytes(convBytes);
+          cacheCell = `<div class="cache-meter" title="${esc(cacheTip)} (${fmtBytes(convBytes)} / ${fmtBytes(budgetBytes)}, ${pctRounded}%)">
+            <div class="cache-meter-head">
+              <span>${usedLabel} <span class="u">/ ${fmtBytes(budgetBytes)}</span></span>
+              <span class="cache-meter-pct${warnCls}">${pctRounded}%</span>
+            </div>
+            <div class="bar4"><i class="${pct >= 85 ? 'warn' : ''}" style="width:${pct.toFixed(1)}%"></i></div>
+          </div>`;
+        } else if (convBytes > 0 || totalCacheBytes > 0) {
+          cacheCell = `<span class="cache-size-plain" title="${esc(cacheTip)}">${fmtBytes(convBytes || totalCacheBytes)}</span>`;
+        }
+      } else if (!state.hardware) {
+        cacheCell = '<span class="mono-meta">…</span>';
+      }
 
-      rows.push(`<tr class="${stVal === 'loaded' ? 'row-live' : ''}">
+      rows.push(`<tr class="${active ? '' : 'row-idle'}">
         <td>
-          <div class="model-title">${esc(modelID)} ${chips.join(' ')}</div>
+          <div class="model-head">
+            <span class="model-title">${esc(modelID)}</span>
+            ${factsHtml}
+            ${tags.join(' ')}
+          </div>
           <div class="model-path">${esc(p.path)}</div>
         </td>
         <td class="num">${fmtTokens(ctx)}${kv ? `<div class="mono-meta">${esc(kv)}</div>` : ''}</td>
-        <td class="num">${fmtBytes(p.total_bytes)}${cacheSz}</td>
-        <td><span class="pill ${pillCls}">${esc(stateText)}</span>${live?.status?.error ? `<div class="mono-meta">${esc(live.status.error)}</div>` : ''}</td>
+        <td class="num">${fmtBytes(p.total_bytes)}</td>
+        <td>${cacheCell}</td>
+        <td><span class="status ${stCls}">${esc(stateText)}</span>${live?.status?.error ? `<div class="mono-meta">${esc(live.status.error)}</div>` : ''}</td>
         <td><div class="row-actions">${btns.join('')}</div></td>
       </tr>`);
     }
 
     for (const lm of unmatched) {
       const stVal = lm.status?.value || 'unknown';
-      if (state.loadedOnly && stVal !== 'loaded' && !lm.asleep) continue;
-      rows.push(`<tr>
-        <td><div class="model-title">${esc(lm.id)} ${lm.parent ? `<span class="chip">adapter of ${esc(lm.parent)}</span>` : '<span class="chip">live</span>'}</div></td>
+      const active = isLiveActive(lm);
+      if (state.loadedOnly && !active) continue;
+      rows.push(`<tr class="${active ? '' : 'row-idle'}">
+        <td>
+          <div class="model-head">
+            <span class="model-title">${esc(lm.id)}</span>
+            <span class="fx"><span>${lm.parent ? `adapter of ${esc(lm.parent)}` : 'live'}</span></span>
+          </div>
+        </td>
         <td class="num">${fmtTokens(lm.context_length || lm.meta?.n_ctx)}</td>
         <td class="num">—</td>
-        <td><span class="pill ${stVal === 'loaded' ? 'ok' : ''}">${esc(stVal)}</span></td>
+        <td><span class="mono-meta">—</span></td>
+        <td><span class="status ${stVal === 'loaded' ? 'ok' : ''}">${esc(stVal)}</span></td>
         <td><div class="row-actions">
           ${stVal === 'loaded' ? `<button type="button" class="btn q xs" data-m-act="unload" data-m-id="${esc(lm.id)}">Unload</button>` : `<button type="button" class="btn xs" data-m-act="load" data-m-id="${esc(lm.id)}">Load</button>`}
         </div></td>
@@ -122,31 +261,46 @@ window.BCViews = (() => {
 
     tbody.innerHTML = rows.length
       ? rows.join('')
-      : `<tr><td colspan="5" class="dim">No .basalt packs found in ${esc(ov.models_dir || 'models directory')}.</td></tr>`;
+      : `<tr><td colspan="6" class="dim">No .basalt packs found in ${esc(ov.models_dir || 'models directory')}.</td></tr>`;
   }
 
   function renderCacheBreakdown() {
     const hw = state.hardware;
+    const panel = $('cache-panel');
     const list = $('cache-list');
-    if (!hw) return;
-    const items = hw.cache_breakdown || [];
-    $('cache-summary').textContent = `${fmtBytes(hw.cache_total_bytes || 0)} across ${items.length} folder(s)`;
-    if (!items.length) {
-      list.innerHTML = '<div class="dim">No NVMe conversation cache directories found.</div>';
+    if (!hw || !panel) return;
+    const packHashes = new Set((state.overview?.packs || []).map((p) => p.cache_hash).filter(Boolean));
+    // Active packs display their NVMe cache bars inline in the Models table; only surface this panel
+    // when orphaned or custom external cache directories exist on disk.
+    const extras = (hw.cache_breakdown || []).filter((c) => c.orphaned || !packHashes.has(c.key));
+    if (!extras.length) {
+      panel.hidden = true;
+      list.innerHTML = '';
       return;
     }
-    list.innerHTML = items.map((c) => `
-      <div class="cache-row">
-        <div>
-          <strong>${esc(c.pack_name || c.key)}</strong>
-          ${c.orphaned ? '<span class="chip warn">orphaned</span>' : '<span class="chip">active pack</span>'}
-          <div class="model-path">${esc(c.path)}</div>
+    panel.hidden = false;
+    const extraBytes = extras.reduce((sum, c) => sum + (c.bytes || 0), 0);
+    $('cache-summary').textContent = `${fmtBytes(extraBytes)} across ${extras.length} folder(s)`;
+    list.innerHTML = extras.map((c) => {
+      const targetPath = c.path;
+      const metaTag = c.orphaned ? '<span class="tag warn">orphaned</span>' : '<span class="fx"><span>custom dir</span></span>';
+      const actionHtml = c.orphaned
+        ? `<button type="button" class="btn danger xs" data-cache-del="${esc(c.key)}" data-cache-orphan="1" data-cache-path="${esc(targetPath)}" data-cache-bytes="${c.bytes || 0}">Remove</button>`
+        : '';
+      return `<div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">
+            <span>${esc(c.pack_name || c.key)}</span>
+            ${metaTag}
+          </div>
+          <div class="model-path">${esc(targetPath)}</div>
         </div>
-        <div class="btn-row">
-          <span class="mono">${fmtBytes(c.bytes)}</span>
-          ${c.deletable ? `<button type="button" class="btn danger xs" data-cache-del="${esc(c.key)}" data-cache-path="${esc(c.path)}">Clean</button>` : ''}
+        <div class="list-row-right">
+          <span class="cache-size-plain">${fmtBytes(c.bytes || 0)}</span>
+          ${actionHtml}
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
   }
 
   async function addModelToConfig(path) {
@@ -165,11 +319,14 @@ window.BCViews = (() => {
     }
   }
 
-  $('btn-filter-loaded').addEventListener('click', () => {
-    state.loadedOnly = !state.loadedOnly;
-    $('btn-filter-loaded').setAttribute('aria-pressed', String(state.loadedOnly));
+  function setModelsFilter(loadedOnly) {
+    state.loadedOnly = loadedOnly;
+    $('btn-filter-all').setAttribute('aria-pressed', String(!loadedOnly));
+    $('btn-filter-loaded').setAttribute('aria-pressed', String(loadedOnly));
     renderModels();
-  });
+  }
+  $('btn-filter-all').addEventListener('click', () => setModelsFilter(false));
+  $('btn-filter-loaded').addEventListener('click', () => setModelsFilter(true));
 
   $('btn-trim').addEventListener('click', async () => {
     $('btn-trim').disabled = true;
@@ -187,7 +344,6 @@ window.BCViews = (() => {
       const action = actBtn.dataset.mAct;
       const model = actBtn.dataset.mId;
       actBtn.disabled = true;
-      // While loading, start fast polling so the load progress bar updates live!
       let loadPoller = null;
       if (action === 'load' || action === 'wake') {
         showNotice(`${action === 'load' ? 'Loading' : 'Waking'} ${model}…`, false);
@@ -206,6 +362,29 @@ window.BCViews = (() => {
       }
       return;
     }
+    const liveClearBtn = e.target.closest('[data-m-live-cache]');
+    if (liveClearBtn) {
+      const entry = cacheEntryForHash(liveClearBtn.dataset.mLiveCache);
+      await confirmAndClearLiveCache({
+        packName: liveClearBtn.dataset.mName || entry?.pack_name || '',
+        bytes: entry?.conversations_bytes || 0,
+      });
+      return;
+    }
+    const clearBtn = e.target.closest('[data-m-clear-cache]');
+    if (clearBtn) {
+      const hash = clearBtn.dataset.mClearCache;
+      const entry = cacheEntryForHash(hash);
+      if (!entry) return;
+      await confirmAndClearCache({
+        hash,
+        packName: clearBtn.dataset.mName || entry.pack_name || hash,
+        orphaned: false,
+        targetPath: entry.conversations_path || (entry.path + '/conversations'),
+        bytes: entry.conversations_bytes || entry.bytes,
+      });
+      return;
+    }
     const addBtn = e.target.closest('[data-m-add]');
     if (addBtn) {
       addBtn.disabled = true;
@@ -221,9 +400,7 @@ window.BCViews = (() => {
       if (pack?.configured) {
         warnings.push(`Referenced in basalt_config.json (${(pack.config_aliases || []).join(', ')}). Remove it from Config after deleting.`);
       }
-      const cacheEntry = pack?.cache_hash
-        ? (state.hardware?.cache_breakdown || []).find((c) => c.key === pack.cache_hash)
-        : null;
+      const cacheEntry = cacheEntryForHash(pack?.cache_hash);
       const confirmed = await confirmAction({
         title: `Delete ${pack?.name || path}?`,
         details: `Reclaims ${fmtBytes(pack?.total_bytes || 0)} across ${(pack?.parts || [path]).length} file(s). This cannot be undone.`,
@@ -244,21 +421,23 @@ window.BCViews = (() => {
   });
 
   $('cache-list').addEventListener('click', async (e) => {
+    const liveBtn = e.target.closest('[data-cache-live]');
+    if (liveBtn) {
+      await confirmAndClearLiveCache({
+        packName: liveBtn.dataset.cacheName || '',
+        bytes: Number(liveBtn.dataset.cacheBytes || 0),
+      });
+      return;
+    }
     const btn = e.target.closest('[data-cache-del]');
     if (!btn) return;
-    const confirmed = await confirmAction({
-      title: `Remove orphaned cache ${btn.dataset.cacheDel}?`,
-      details: 'No local .basalt pack matches this cache folder. Saved conversations inside will be removed permanently.',
-      paths: [btn.dataset.cachePath],
-      okLabel: 'Remove',
-      danger: true,
+    await confirmAndClearCache({
+      hash: btn.dataset.cacheDel,
+      packName: btn.dataset.cacheName || '',
+      orphaned: btn.dataset.cacheOrphan === '1',
+      targetPath: btn.dataset.cachePath,
+      bytes: Number(btn.dataset.cacheBytes || 0),
     });
-    if (!confirmed) return;
-    try {
-      await api('storage/cache/delete', { method: 'POST', body: { hash: btn.dataset.cacheDel } });
-      showNotice(`Removed orphaned cache ${btn.dataset.cacheDel}.`, false);
-      await refreshHardware();
-    } catch (err) { showNotice(err.message, true); }
   });
 
   // ==================== DOWNLOAD & PACK STUDIO ====================
@@ -278,9 +457,10 @@ window.BCViews = (() => {
     const sel = $('conv-sections-from');
     const prev = sel.value;
     const packs = ov.packs || [];
-    sel.innerHTML = packs.length
+    const btnMarkup = '<button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button>';
+    sel.innerHTML = btnMarkup + (packs.length
       ? packs.map((p) => `<option value="${esc(p.path)}">${esc(p.name)} (${fmtBytes(p.total_bytes)})</option>`).join('')
-      : '<option value="">No local .basalt packs available</option>';
+      : '<option value="">No local .basalt packs available</option>');
     if (prev && packs.some((p) => p.path === prev)) sel.value = prev;
 
     if (!st.bundled_ready && st.repo_available && $('conv-source').value === 'bundled') {
@@ -415,7 +595,7 @@ window.BCViews = (() => {
       const rep = await api('studio/convert/dry-run', { method: 'POST', body: buildConvertPayload() });
       lastDryRunOK = !!rep.ok;
       $('btn-convert-start').disabled = !lastDryRunOK;
-      const statusTag = rep.ok ? '<span class="pill ok">Dry-run passed</span>' : '<span class="pill err">Dry-run blocked</span>';
+      const statusTag = rep.ok ? '<span class="status ok">Dry-run passed</span>' : '<span class="status err">Dry-run blocked</span>';
       box.innerHTML = `
         <div class="btn-row">${statusTag}
           <span class="mono-meta">Estimated: ${fmtBytes(rep.estimated_bytes || 0)} (${rep.sections || 0} sections) · Free: ${fmtBytes(rep.free_bytes || 0)}</span>
@@ -462,7 +642,7 @@ window.BCViews = (() => {
     const badge = $('cfg-lossy-badge');
     const active = (lossy || []).filter((f) => f.level === 'lossy');
     if (!active.length) { badge.hidden = true; return; }
-    badge.textContent = 'Lossy speed flags: ' + [...new Set(active.map((f) => f.key))].join(', ');
+    badge.textContent = 'Lossy: ' + [...new Set(active.map((f) => f.key))].join(', ');
     badge.title = active.map((f) => `${f.scope}.${f.key}=${f.value}: ${f.summary}`).join('\n');
     badge.hidden = false;
   }
@@ -507,7 +687,7 @@ window.BCViews = (() => {
     const packs = state.configData?.local_packs || [];
     const list = $('cfg-models-list');
     list.innerHTML = models.map((m, idx) => `
-      <div class="model-cfg-card" data-m-idx="${idx}">
+      <div class="model-cfg-entry" data-m-idx="${idx}">
         <div class="model-cfg-head">
           <span class="k">MODEL #${idx + 1}${m.base ? ' (ADAPTER)' : ''}</span>
           <button type="button" class="btn danger xs" data-rm-model="${idx}">Remove</button>
@@ -587,7 +767,7 @@ window.BCViews = (() => {
     setBoolOrDelete(doc.engine, 'fit-max-tokens', $('eng-fit-max').checked);
 
     const existing = doc.models || [];
-    const cards = [...document.querySelectorAll('#cfg-models-list .model-cfg-card')];
+    const cards = [...document.querySelectorAll('#cfg-models-list .model-cfg-entry')];
     doc.models = cards.map((card, i) => {
       const base = existing[i] ? structuredClone(existing[i]) : {};
       card.querySelectorAll('[data-k]').forEach((inp) => {
@@ -609,8 +789,8 @@ window.BCViews = (() => {
     box.hidden = false;
     renderLossyBadge(res.lossy_flags || []);
     const header = res.ok
-      ? '<div class="btn-row"><span class="pill ok">Preflight passed</span><span class="mono-meta">config check + basalt doctor OK</span></div>'
-      : '<div class="btn-row"><span class="pill err">Preflight failed</span><span class="mono-meta">Fix errors below before saving</span></div>';
+      ? '<div class="btn-row"><span class="status ok">Preflight passed</span><span class="mono-meta">config check + basalt doctor OK</span></div>'
+      : '<div class="btn-row"><span class="status err">Preflight failed</span><span class="mono-meta">Fix errors below before saving</span></div>';
     const errs = (res.config_errors || []).map((e) =>
       `<div class="check-item"><span class="tag-fail">[config]</span><span>${esc(e.path ? e.path + ': ' : '')}${esc(e.message)}</span></div>`
     ).join('');
@@ -719,20 +899,20 @@ window.BCViews = (() => {
   function renderReleases() {
     const data = state.releasesData || state.overview?.install;
     if (data) {
-      $('install-meta').innerHTML = `
-        <div>Root: <code>${esc(data.install_root || '—')}</code></div>
-        <div>Active: <strong>${esc(data.current_tag || '—')}</strong> ${data.engine_version ? `<span class="mono-meta">(${esc(data.engine_version)})</span>` : ''}</div>`;
+      $('install-root-meta').textContent = data.install_root ? `Root: ${data.install_root}` : '';
 
       const installed = data.installed || [];
       $('installed-list').innerHTML = installed.length
         ? installed.map((v) => `
-            <div class="rel-row">
-              <div>
-                <strong>${esc(v.tag)}</strong>
-                ${v.active ? '<span class="pill ok">current</span>' : ''}
+            <div class="list-row">
+              <div class="list-row-main">
+                <div class="list-row-title">
+                  <span>${esc(v.tag)}</span>
+                  ${v.active ? `<span class="status ok">current</span>${data.engine_version ? `<span class="mono-meta">${esc(data.engine_version)}</span>` : ''}` : ''}
+                </div>
                 <div class="model-path">${esc(v.path)}</div>
               </div>
-              ${v.active ? '' : `<div class="btn-row">
+              ${v.active ? '' : `<div class="list-row-right">
                 <button type="button" class="btn q xs" data-rel-rollback="${esc(v.tag)}">Rollback</button>
                 <button type="button" class="btn danger xs" data-rel-delete="${esc(v.tag)}" data-rel-path="${esc(v.path)}">Delete</button>
               </div>`}
@@ -746,13 +926,17 @@ window.BCViews = (() => {
       const installedTags = new Set(installed.map((v) => v.tag));
       $('releases-list').innerHTML = rels.length
         ? rels.map((r) => `
-            <div class="rel-row">
-              <div>
-                <strong>${esc(r.tag)}</strong>
-                <span class="mono-meta">${fmtBytes(r.asset_size)}</span>
-                ${r.tag === data.current_tag ? '<span class="pill ok">active</span>' : installedTags.has(r.tag) ? '<span class="chip">on disk</span>' : ''}
+            <div class="list-row">
+              <div class="list-row-main">
+                <div class="list-row-title">
+                  <span>${esc(r.tag)}</span>
+                  <span class="mono-meta">${fmtBytes(r.asset_size)}</span>
+                  ${r.tag === data.current_tag ? '<span class="status ok">active</span>' : installedTags.has(r.tag) ? '<span class="fx"><span>on disk</span></span>' : ''}
+                </div>
               </div>
-              <button type="button" class="btn xs" data-rel-install="${esc(r.tag)}">${installedTags.has(r.tag) ? 'Reinstall & Switch' : 'Install & Switch'}</button>
+              <div class="list-row-right">
+                <button type="button" class="btn xs" data-rel-install="${esc(r.tag)}">${installedTags.has(r.tag) ? 'Reinstall & Switch' : 'Install & Switch'}</button>
+              </div>
             </div>`).join('')
         : '<div class="dim">Click "Check Basalt-Ada Releases" to query GitHub.</div>';
     }
@@ -865,5 +1049,5 @@ window.BCViews = (() => {
     }
   });
 
-  return { renderAll, renderCacheBreakdown, loadConfig, loadReleases, addModelToConfig };
+  return { renderAll, renderModels, renderCacheBreakdown, loadConfig, loadReleases, addModelToConfig };
 })();

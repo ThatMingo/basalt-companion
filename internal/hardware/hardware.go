@@ -42,9 +42,10 @@ type Disk struct {
 
 // CacheEntry tracks one conversation cache directory size.
 type CacheEntry struct {
-	Key   string `json:"key"` // 16-hex hash dir name or custom label
-	Path  string `json:"path"`
-	Bytes uint64 `json:"bytes"`
+	Key                string `json:"key"` // 16-hex hash dir name or custom label
+	Path               string `json:"path"`
+	Bytes              uint64 `json:"bytes"`
+	ConversationsBytes uint64 `json:"conversations_bytes"`
 }
 
 // Snapshot is returned by GET /api/hardware independently of fast overview reads.
@@ -225,8 +226,8 @@ func ScanCacheDirs(ctx context.Context, defaultRoot string, extraDirs []string) 
 			return
 		}
 		seen[clean] = true
-		sz := dirSize(ctx, clean)
-		entries = append(entries, CacheEntry{Key: key, Path: clean, Bytes: sz})
+		sz, convSz := dirSizes(ctx, clean)
+		entries = append(entries, CacheEntry{Key: key, Path: clean, Bytes: sz, ConversationsBytes: convSz})
 		total += sz
 	}
 
@@ -250,9 +251,9 @@ func ScanCacheDirs(ctx context.Context, defaultRoot string, extraDirs []string) 
 	return entries, total
 }
 
-func dirSize(ctx context.Context, root string) uint64 {
-	var total uint64
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+func dirSizes(ctx context.Context, root string) (total uint64, conversations uint64) {
+	convPrefix := "conversations" + string(filepath.Separator)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -260,9 +261,13 @@ func dirSize(ctx context.Context, root string) uint64 {
 			return nil
 		}
 		if info, e := d.Info(); e == nil {
-			total += uint64(max(info.Size(), 0))
+			sz := uint64(max(info.Size(), 0))
+			total += sz
+			if rel, rErr := filepath.Rel(root, p); rErr == nil && (rel == "conversations" || strings.HasPrefix(rel, convPrefix)) {
+				conversations += sz
+			}
 		}
 		return nil
 	})
-	return total
+	return total, conversations
 }

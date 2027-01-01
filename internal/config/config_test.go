@@ -128,3 +128,28 @@ fi
 		t.Fatalf("backup mismatch: got %q want %q", bakData, orig)
 	}
 }
+
+func TestConversationCacheDiskBudgets(t *testing.T) {
+	doc, err := Parse([]byte(`{
+		"version": 2,
+		"engine": {"conversation-cache-disk-mib": 65536},
+		"models": [
+			{"model": "/models/a.basalt"},
+			{"model": "/models/b.basalt", "conversation-cache-disk-mib": 32768},
+			{"model": "/models/c.basalt", "conversation-cache-disk-mib": 0}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, per := ConversationCacheDiskBudgets(doc, "/etc/basalt/basalt_config.json")
+	if def != 65536<<20 {
+		t.Fatalf("expected default 64 GiB, got %d", def)
+	}
+	if per["/models/b.basalt"] != 32768<<20 {
+		t.Fatalf("expected override 32 GiB for b, got %d", per["/models/b.basalt"])
+	}
+	if v, ok := per["/models/c.basalt"]; !ok || v != 0 {
+		t.Fatalf("expected explicit 0 override for c, got %d (ok=%v)", v, ok)
+	}
+}

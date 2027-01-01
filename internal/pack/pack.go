@@ -354,3 +354,41 @@ func DeleteCacheDir(cacheRoot, hashKey string) error {
 	}
 	return os.RemoveAll(target)
 }
+
+// ClearConversationCache removes only the conversations/ subdirectory inside a 16-hex cache directory,
+// preserving engine.log and the parent directory for active .basalt packs.
+func ClearConversationCache(cacheRoot, hashKey string) (string, error) {
+	if cacheRoot == "" || !hex16Re.MatchString(hashKey) {
+		return "", errors.New("invalid cache directory key")
+	}
+	baseDir := filepath.Join(filepath.Clean(cacheRoot), hashKey)
+	baseInfo, err := os.Lstat(baseDir)
+	if err != nil {
+		return "", err
+	}
+	if !baseInfo.IsDir() || baseInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("cache target is not a real directory")
+	}
+	if !IsUnderRoots(baseDir, []string{cacheRoot}) {
+		return "", errors.New("cache target escapes cache root")
+	}
+
+	convDir := filepath.Join(baseDir, "conversations")
+	convInfo, err := os.Lstat(convDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return convDir, nil
+		}
+		return "", err
+	}
+	if !convInfo.IsDir() || convInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("conversation cache target is not a real directory")
+	}
+	if !IsUnderRoots(convDir, []string{cacheRoot}) {
+		return "", errors.New("conversation cache target escapes cache root")
+	}
+	if err := os.RemoveAll(convDir); err != nil {
+		return "", err
+	}
+	return convDir, nil
+}

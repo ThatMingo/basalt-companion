@@ -223,6 +223,46 @@ func CustomCacheDirs(doc map[string]any) []string {
 	return dirs
 }
 
+// ConversationCacheDiskBudgets extracts engine.conversation-cache-disk-mib (default per-model NVMe
+// disk cache budget in bytes) and any per-model overrides keyed by resolved absolute .basalt path.
+func ConversationCacheDiskBudgets(doc map[string]any, configPath string) (defaultBytes uint64, perModel map[string]uint64) {
+	perModel = make(map[string]uint64)
+	if doc == nil {
+		return 0, perModel
+	}
+	if eng, ok := doc["engine"].(map[string]any); ok {
+		if mib, ok := asInt(eng["conversation-cache-disk-mib"]); ok && mib > 0 {
+			defaultBytes = uint64(mib) << 20
+		}
+	}
+	baseDir := filepath.Dir(configPath)
+	if models, ok := doc["models"].([]any); ok {
+		for _, item := range models {
+			entry, _ := item.(map[string]any)
+			if entry == nil {
+				continue
+			}
+			rawVal, hasOverride := entry["conversation-cache-disk-mib"]
+			if !hasOverride {
+				continue
+			}
+			mPath, _ := entry["model"].(string)
+			if mPath == "" {
+				continue
+			}
+			resolved := mPath
+			if !filepath.IsAbs(resolved) && baseDir != "" {
+				resolved = filepath.Join(baseDir, resolved)
+			}
+			resolved = filepath.Clean(resolved)
+			if mib, ok := asInt(rawVal); ok && mib >= 0 {
+				perModel[resolved] = uint64(mib) << 20
+			}
+		}
+	}
+	return defaultBytes, perModel
+}
+
 // InferModelsDir picks the models directory from basalt_config.json or <installRoot>/models.
 // Avoids accidentally resolving bare relative filenames to the installRoot itself.
 func InferModelsDir(doc map[string]any, configPath, installRoot string) string {

@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Basalt Companion</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%23090B0D'/%3E%3Cpath d='M6 19L14 6l8 13H6zm8-8.2L10.3 17h7.4L14 10.8z' fill='%23FF7A3D'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='e' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FFC566'/%3E%3Cstop offset='0.55' stop-color='%23F2662B'/%3E%3Cstop offset='1' stop-color='%23C9461C'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230E1114'/%3E%3Cpolygon points='47.59,23.90 54.60,27.95 54.60,36.05 47.59,40.10 40.57,36.05 40.57,27.95' fill='%232C353E'/%3E%3Cpolygon points='39.79,37.40 46.81,41.45 46.81,49.55 39.79,53.60 32.78,49.55 32.78,41.45' fill='%23222A31'/%3E%3Cpolygon points='24.21,37.40 31.22,41.45 31.22,49.55 24.21,53.60 17.19,49.55 17.19,41.45' fill='%232C353E'/%3E%3Cpolygon points='16.41,23.90 23.43,27.95 23.43,36.05 16.41,40.10 9.40,36.05 9.40,27.95' fill='%23222A31'/%3E%3Cpolygon points='24.21,10.40 31.22,14.45 31.22,22.55 24.21,26.60 17.19,22.55 17.19,14.45' fill='%233A4550'/%3E%3Cpolygon points='39.79,10.40 46.81,14.45 46.81,22.55 39.79,26.60 32.78,22.55 32.78,14.45' fill='%232C353E'/%3E%3Cpolygon points='32.00,23.90 39.01,27.95 39.01,36.05 32.00,40.10 24.99,36.05 24.99,27.95' fill='url(%23e)'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,9 +14,22 @@
 <header class="top">
   <div class="top-inner">
     <div class="brand">
-      <svg class="mark" viewBox="0 0 28 28" aria-hidden="true">
-        <rect x="1" y="1" width="26" height="26" rx="6" fill="#0C0F12" stroke="#1E252B"/>
-        <path d="M7 19.5L14 7.5l7 12H7zm7-7.4L10.8 17.5h6.4L14 12.1z" fill="#FF7A3D"/>
+      <svg class="mark" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
+        <defs>
+          <linearGradient id="basalt-ember" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#FFC566"/>
+            <stop offset="0.55" stop-color="#F2662B"/>
+            <stop offset="1" stop-color="#C9461C"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="14" fill="#0E1114"/>
+        <polygon points="47.59,23.90 54.60,27.95 54.60,36.05 47.59,40.10 40.57,36.05 40.57,27.95" fill="#2C353E"/>
+        <polygon points="39.79,37.40 46.81,41.45 46.81,49.55 39.79,53.60 32.78,49.55 32.78,41.45" fill="#222A31"/>
+        <polygon points="24.21,37.40 31.22,41.45 31.22,49.55 24.21,53.60 17.19,49.55 17.19,41.45" fill="#2C353E"/>
+        <polygon points="16.41,23.90 23.43,27.95 23.43,36.05 16.41,40.10 9.40,36.05 9.40,27.95" fill="#222A31"/>
+        <polygon points="24.21,10.40 31.22,14.45 31.22,22.55 24.21,26.60 17.19,22.55 17.19,14.45" fill="#3A4550"/>
+        <polygon points="39.79,10.40 46.81,14.45 46.81,22.55 39.79,26.60 32.78,22.55 32.78,14.45" fill="#2C353E"/>
+        <polygon points="32.00,23.90 39.01,27.95 39.01,36.05 32.00,40.10 24.99,36.05 24.99,27.95" fill="url(#basalt-ember)"/>
       </svg>
       <span class="wordmark">Basalt</span>
       <span class="submark">Companion</span>
@@ -34,25 +49,28 @@
 
     <div class="top-tools">
       <span class="stamp" id="stamp"></span>
-      <button type="button" class="btn q sm" id="btn-live" aria-pressed="true" title="Auto-refresh every 10s while tab is visible">Live</button>
-      <a class="btn q sm" id="console-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Basalt UI ↗</a>
-      <button type="button" class="btn q sm" id="btn-refresh">Refresh</button>
+      <button type="button" class="tb-live" id="btn-live" aria-pressed="true" title="Auto-refresh every 10s while tab is visible">
+        <span class="status ok" id="live-dot">Live</span>
+      </button>
+      <span class="sep"></span>
+      <a class="tb-link" id="console-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Basalt UI ↗</a>
+      <button type="button" class="tb-link" id="btn-refresh">Refresh</button>
     </div>
   </div>
 </header>
 
 <main id="app-main" class="app-main">
-  <!-- Calm Hardware & Health Strip -->
-  <section class="card strip" aria-label="Engine health and hardware telemetry">
+  <!-- Open-Canvas Hardware & Engine Telemetry Strip -->
+  <section class="strip" aria-label="Engine health and hardware telemetry">
     <div class="strip-cell">
-      <div class="strip-head">
+      <div class="strip-head start">
         <span class="k">ENGINE</span>
-        <span class="pill" id="strip-engine-state">—</span>
+        <span class="status" id="strip-engine-state">—</span>
       </div>
-      <div class="strip-val" id="strip-engine-detail">—</div>
+      <div class="strip-val model-name" id="strip-engine-detail">—</div>
       <div class="mono-meta" id="strip-engine-perf" hidden></div>
       <div class="bar-wrap" id="strip-load-wrap" hidden>
-        <div class="bar"><div class="bar-fill warn" id="strip-load-bar"></div></div>
+        <div class="bar4"><i class="warn" id="strip-load-bar"></i></div>
         <span class="mono-meta" id="strip-load-text"></span>
       </div>
       <div class="strip-actions">
@@ -67,9 +85,10 @@
         <span class="k">GPU</span>
         <span class="mono-meta" id="strip-gpu-meta">Probing…</span>
       </div>
-      <div id="strip-gpu-body">
-        <div class="strip-val" id="strip-gpu-name">—</div>
-        <div class="bar-wrap"><div class="bar"><div class="bar-fill accent" id="strip-vram-bar"></div></div><span class="mono-meta" id="strip-vram-text">—</span></div>
+      <div id="strip-gpu-body" class="strip-metric">
+        <div class="strip-val" id="strip-vram-text">—</div>
+        <div class="bar4"><i class="vram" id="strip-vram-bar"></i></div>
+        <div class="mono-meta strip-sub" id="strip-gpu-name">—</div>
       </div>
     </div>
 
@@ -78,8 +97,11 @@
         <span class="k">SYSTEM RAM</span>
         <span class="mono-meta" id="strip-ram-pct">—</span>
       </div>
-      <div class="strip-val" id="strip-ram-text">Probing…</div>
-      <div class="bar-wrap"><div class="bar"><div class="bar-fill glass" id="strip-ram-bar"></div></div></div>
+      <div class="strip-metric">
+        <div class="strip-val" id="strip-ram-text">Probing…</div>
+        <div class="bar4"><i id="strip-ram-bar"></i></div>
+        <div class="mono-meta strip-sub" id="strip-ram-sub">—</div>
+      </div>
     </div>
 
     <div class="strip-cell">
@@ -87,8 +109,11 @@
         <span class="k">STORAGE &amp; NVME CACHE</span>
         <span class="mono-meta" id="strip-disk-free">—</span>
       </div>
-      <div class="strip-val" id="strip-disk-text">Probing…</div>
-      <div class="bar-wrap"><div class="bar"><div class="bar-fill ok" id="strip-disk-bar"></div></div><span class="mono-meta" id="strip-cache-text">—</span></div>
+      <div class="strip-metric">
+        <div class="strip-val" id="strip-disk-text">Probing…</div>
+        <div class="bar4"><i id="strip-disk-bar"></i></div>
+        <div class="mono-meta strip-sub" id="strip-cache-text">—</div>
+      </div>
     </div>
   </section>
 
@@ -96,25 +121,31 @@
 
   <!-- VIEW: MODELS & STORAGE LIBRARY -->
   <section id="view-models" class="view">
-    <div class="section-bar">
-      <div>
-        <div class="k">MODELS &amp; STORAGE LIBRARY</div>
-        <h2>Local .basalt Packs &amp; Live State</h2>
+    <div class="section">
+      <div class="section-bar">
+        <div>
+          <div class="k">MODELS &amp; STORAGE LIBRARY</div>
+          <h2>Local .basalt Packs &amp; Live State</h2>
+        </div>
+        <div class="btn-row">
+          <div class="tog" role="group" aria-label="Filter models">
+            <button type="button" id="btn-filter-all" aria-pressed="true">All</button>
+            <span aria-hidden="true">·</span>
+            <button type="button" id="btn-filter-loaded" aria-pressed="false">Loaded</button>
+          </div>
+          <span class="sep-sm"></span>
+          <button type="button" class="btn q sm" id="btn-trim">Trim Memory</button>
+        </div>
       </div>
-      <div class="btn-row">
-        <button type="button" class="btn q sm" id="btn-filter-loaded" aria-pressed="false">Loaded only</button>
-        <button type="button" class="btn sm" id="btn-trim">Trim Memory</button>
-      </div>
-    </div>
 
-    <div class="card">
       <div class="table-wrapper" tabindex="0" role="region" aria-label="Models inventory">
         <table class="data-table" id="models-table">
           <thead>
             <tr>
               <th scope="col">Model / Pack</th>
               <th scope="col">Context &amp; KV</th>
-              <th scope="col">Size</th>
+              <th scope="col">Pack Size</th>
+              <th scope="col">NVMe Cache</th>
               <th scope="col">Live State</th>
               <th scope="col" class="num-col">Controls</th>
             </tr>
@@ -124,10 +155,10 @@
       </div>
     </div>
 
-    <details class="card fold" id="cache-panel">
+    <details class="fold" id="cache-panel" open hidden>
       <summary class="fold-head">
-        <span class="k">NVME CONVERSATION CACHE</span>
-        <span class="mono-meta" id="cache-summary">Calculating…</span>
+        <span class="fold-title"><span class="chev" aria-hidden="true"></span><span class="k">ORPHANED &amp; EXTRA NVME CACHES</span></span>
+        <span class="mono-meta" id="cache-summary"></span>
       </summary>
       <div class="fold-body" id="cache-list"></div>
     </details>
@@ -146,16 +177,17 @@
       </div>
     </div>
 
-    <div class="two-col">
-      <!-- HF Download Card -->
-      <form id="hf-form" class="card pad" aria-labelledby="hf-title">
+    <div class="split-two">
+      <!-- HF Download Pane -->
+      <form id="hf-form" class="pane-col" aria-labelledby="hf-title">
         <div class="section-bar compact">
           <div>
             <div class="k">HUGGING FACE</div>
             <h3 id="hf-title">Download Pack or GGUF</h3>
           </div>
-          <div class="seg" role="group" aria-label="File type">
+          <div class="tog" role="group" aria-label="File type">
             <button type="button" id="hf-ext-basalt" aria-pressed="true">.basalt</button>
+            <span aria-hidden="true">·</span>
             <button type="button" id="hf-ext-gguf" aria-pressed="false">.gguf</button>
           </div>
         </div>
@@ -176,14 +208,14 @@
           <input id="hf-manual-file" name="manual" type="text" placeholder="Model.basalt" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
 
-        <div class="btn-row">
-          <button type="submit" class="btn primary sm" id="btn-hf-download">Start Download</button>
+        <div class="btn-row form-foot">
+          <button type="submit" class="btn sm" id="btn-hf-download">Start Download</button>
           <span class="mono-meta" id="hf-msg"></span>
         </div>
       </form>
 
-      <!-- Convert.py Wizard Card -->
-      <form id="convert-form" class="card pad" aria-labelledby="conv-title">
+      <!-- Convert.py Wizard Pane -->
+      <form id="convert-form" class="pane-col" aria-labelledby="conv-title">
         <div class="k">TOOLS/CONVERT/CONVERT.PY</div>
         <h3 id="conv-title">Convert GGUF to .basalt</h3>
         <p class="dim sm-text">Supports multi-part GGUFs, companion n-gram GGUFs (repeated <code>--gguf</code>), <code>--sections-from</code>, and mandatory <code>--dry-run</code> disk check.</p>
@@ -192,6 +224,7 @@
           <div class="field">
             <label for="conv-source">Converter Source</label>
             <select id="conv-source" name="source">
+              <button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button>
               <option value="bundled">Bundled (current/tools/convert)</option>
               <option value="repo">Git repo (~/basalt/repo or sparse)</option>
             </select>
@@ -220,6 +253,7 @@
           <div class="field">
             <label for="conv-sections-mode">Vision &amp; Drafter Sections</label>
             <select id="conv-sections-mode" name="sections_mode">
+              <button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button>
               <option value="sections-from">--sections-from existing .basalt</option>
               <option value="mmproj">--mmproj GGUF</option>
               <option value="no-vision">--no-vision</option>
@@ -227,7 +261,9 @@
           </div>
           <div class="field" id="conv-sections-from-wrap">
             <label for="conv-sections-from">Base .basalt Pack</label>
-            <select id="conv-sections-from" name="sections_from"></select>
+            <select id="conv-sections-from" name="sections_from">
+              <button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button>
+            </select>
           </div>
           <div class="field" id="conv-mmproj-wrap" hidden>
             <label for="conv-mmproj">mmproj GGUF Path</label>
@@ -244,6 +280,7 @@
           <div class="field">
             <label for="conv-ple-q">--ple-q (PLE n-gram)</label>
             <select id="conv-ple-q" name="ple_q">
+              <button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button>
               <option value="">Default (omit)</option>
               <option value="q8_0">q8_0</option>
               <option value="iq4_nl">iq4_nl</option>
@@ -263,9 +300,9 @@
 
         <div id="dry-run-box" class="preflight-box" hidden></div>
 
-        <div class="btn-row">
-          <button type="button" class="btn sm" id="btn-convert-dry">1. Dry-Run &amp; Disk Check</button>
-          <button type="submit" class="btn primary sm" id="btn-convert-start" disabled>2. Start Conversion</button>
+        <div class="btn-row form-foot">
+          <button type="button" class="btn q sm" id="btn-convert-dry">1. Dry-Run &amp; Disk Check</button>
+          <button type="submit" class="btn sm" id="btn-convert-start" disabled>2. Start Conversion</button>
         </div>
       </form>
     </div>
@@ -279,29 +316,31 @@
         <h2>Configuration Editor &amp; Doctor Preflight</h2>
       </div>
       <div class="btn-row">
-        <span class="pill warn" id="cfg-lossy-badge" hidden></span>
-        <div class="seg" role="group" aria-label="Editor mode">
+        <span class="status warn" id="cfg-lossy-badge" hidden></span>
+        <div class="tog" role="group" aria-label="Editor mode">
           <button type="button" id="cfg-mode-form" aria-pressed="true">Form</button>
+          <span aria-hidden="true">·</span>
           <button type="button" id="cfg-mode-raw" aria-pressed="false">Raw JSON</button>
         </div>
+        <span class="sep-sm"></span>
         <button type="button" class="btn q sm" id="btn-cfg-restore" hidden>Restore .bak</button>
-        <button type="button" class="btn sm" id="btn-cfg-validate">Validate (Doctor)</button>
-        <button type="button" class="btn primary sm" id="btn-cfg-save">Save Config</button>
+        <button type="button" class="btn q sm" id="btn-cfg-validate">Validate (Doctor)</button>
+        <button type="button" class="btn sm" id="btn-cfg-save">Save Config</button>
       </div>
     </div>
 
-    <div id="cfg-preflight-box" class="card pad preflight-panel" hidden></div>
+    <div id="cfg-preflight-box" class="preflight-panel" hidden></div>
 
-    <div id="cfg-form-pane" class="stack">
-      <div class="card pad">
+    <div id="cfg-form-pane" class="cfg-sections">
+      <div class="section-block">
         <div class="section-bar compact">
           <span class="k">MODELS</span>
           <button type="button" class="btn q xs" id="btn-add-model">+ Add Model Entry</button>
         </div>
-        <div id="cfg-models-list" class="stack"></div>
+        <div id="cfg-models-list" class="model-cfg-list"></div>
       </div>
 
-      <fieldset class="card pad">
+      <fieldset class="section-block">
         <legend class="k">SERVER &amp; CORE ENGINE</legend>
         <div class="field-grid-4">
           <div class="field"><label for="cfg-host">server.host</label><input id="cfg-host" type="text" placeholder="127.0.0.1" spellcheck="false"></div>
@@ -311,7 +350,7 @@
           <div class="field"><label for="eng-kv">kv</label><input id="eng-kv" type="text" placeholder="int8" spellcheck="false"></div>
           <div class="field"><label for="eng-kv-res">kv-resident</label><input id="eng-kv-res" type="text" placeholder="20480" spellcheck="false"></div>
           <div class="field"><label for="eng-max-run">max-running</label><input id="eng-max-run" type="text" inputmode="numeric" placeholder="1"></div>
-          <div class="field"><label for="eng-drafter">drafter</label><select id="eng-drafter"><option value="">(default)</option><option value="dmtp">dmtp</option><option value="dflash2">dflash2</option><option value="mtp">mtp</option></select></div>
+          <div class="field"><label for="eng-drafter">drafter</label><select id="eng-drafter"><button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button><option value="">(default)</option><option value="dmtp">dmtp</option><option value="dflash2">dflash2</option><option value="mtp">mtp</option></select></div>
         </div>
         <div class="check-inline">
           <label class="check-row"><input type="checkbox" id="eng-fit-max"><span><code>fit-max-tokens</code></span></label>
@@ -321,16 +360,16 @@
         </div>
       </fieldset>
 
-      <details class="card fold">
+      <details class="fold">
         <summary class="fold-head">
-          <span class="k">ADVANCED ENGINE &amp; MEMORY TUNING</span>
+          <span class="fold-title"><span class="chev" aria-hidden="true"></span><span class="k">ADVANCED ENGINE &amp; MEMORY TUNING</span></span>
           <span class="mono-meta">reserves, NVMe cache, idle timers, speed/lossy flags</span>
         </summary>
         <div class="fold-body">
           <div class="field-grid-4">
             <div class="field"><label for="eng-vram-res">vram-reserve-mib</label><input id="eng-vram-res" type="text" inputmode="numeric" placeholder="128"></div>
             <div class="field"><label for="eng-ram-res">ram-reserve-mib</label><input id="eng-ram-res" type="text" inputmode="numeric" placeholder="2048"></div>
-            <div class="field"><label for="eng-ple-io">ple-io</label><select id="eng-ple-io"><option value="">(default)</option><option value="direct">direct</option><option value="ram">ram</option></select></div>
+            <div class="field"><label for="eng-ple-io">ple-io</label><select id="eng-ple-io"><button type="button"><selectedcontent></selectedcontent><span class="sel-chev" aria-hidden="true"></span></button><option value="">(default)</option><option value="direct">direct</option><option value="ram">ram</option></select></div>
             <div class="field"><label for="eng-vision">vision</label><input id="eng-vision" type="text" placeholder="dynamic / off" spellcheck="false"></div>
             <div class="field"><label for="eng-conv-disk">conversation-cache-disk-mib</label><input id="eng-conv-disk" type="text" inputmode="numeric" placeholder="65536"></div>
             <div class="field"><label for="eng-conv-dir">conversation-cache-dir</label><input id="eng-conv-dir" type="text" placeholder="(default ~/.cache/basalt)" spellcheck="false"></div>
@@ -350,7 +389,7 @@
       </details>
     </div>
 
-    <div id="cfg-raw-pane" class="card pad" hidden>
+    <div id="cfg-raw-pane" class="section-block" hidden>
       <div class="field">
         <label for="cfg-raw-text">basalt_config.json (JSON / JSONC)</label>
         <textarea id="cfg-raw-text" class="code-editor" rows="24" spellcheck="false"></textarea>
@@ -371,58 +410,66 @@
       </div>
     </div>
 
-    <div class="two-col">
-      <div class="card pad">
-        <div class="k">INSTALLED BASALT-ADA VERSIONS</div>
-        <div class="install-meta" id="install-meta"></div>
-        <div id="installed-list" class="stack sm-gap"></div>
-      </div>
-
-      <div class="card pad">
-        <div class="k">BASALT-ADA RELEASES (KURRYNDEV13/BASALT-ADA)</div>
-        <p class="dim sm-text" id="releases-note">Release checks are manual/cached and never run during routine refreshes.</p>
-        <div id="releases-list" class="stack sm-gap"></div>
-      </div>
-    </div>
-
-    <div class="card pad">
-      <div class="section-bar compact">
-        <div>
-          <div class="k">BASALT COMPANION SELF-UPDATE</div>
-          <div class="mono-meta" id="companion-ver-meta">Version —</div>
-        </div>
-        <div class="btn-row">
-          <button type="button" class="btn q sm" id="btn-check-companion">Check Companion Update</button>
-          <button type="button" class="btn primary sm" id="btn-apply-companion" hidden>Update &amp; Restart</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="log-head">
-        <span class="k">LIVE ENGINE LOGS (JOURNALCTL)</span>
-        <div class="btn-row">
-          <input type="search" id="log-search" class="log-search" placeholder="Filter logs…" aria-label="Filter engine logs">
-          <div class="seg" role="group" aria-label="Log severity filter">
-            <button type="button" id="log-filter-all" aria-pressed="true">All</button>
-            <button type="button" id="log-filter-warn" aria-pressed="false">Warn/Err</button>
+    <div class="bands">
+      <div class="split-two">
+        <div class="pane-col">
+          <div class="pane-head">
+            <span class="k">INSTALLED BASALT-ADA VERSIONS</span>
+            <span class="mono-meta" id="install-root-meta"></span>
           </div>
-          <button type="button" class="btn q xs" id="btn-log-toggle">Connect</button>
-          <button type="button" class="btn q xs" id="btn-log-clear">Clear</button>
+          <div id="installed-list" class="list-rows"></div>
+        </div>
+
+        <div class="pane-col">
+          <div class="pane-head">
+            <span class="k">BASALT-ADA RELEASES (KURRYNDEV13/BASALT-ADA)</span>
+          </div>
+          <p class="dim sm-text" id="releases-note">Release checks are manual/cached and never run during routine refreshes.</p>
+          <div id="releases-list" class="list-rows"></div>
         </div>
       </div>
-      <pre class="log-box" id="engine-log" role="log" aria-live="off" tabindex="0"></pre>
+
+      <div class="band">
+        <div class="band-row">
+          <div class="band-title">
+            <div class="k">BASALT COMPANION SELF-UPDATE</div>
+            <div class="mono-meta" id="companion-ver-meta">Version —</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn q sm" id="btn-check-companion">Check Companion Update</button>
+            <button type="button" class="btn sm" id="btn-apply-companion" hidden>Update &amp; Restart</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="band log-section">
+        <div class="log-head">
+          <span class="k">LIVE ENGINE LOGS <span class="k-sub">journalctl</span></span>
+          <div class="btn-row">
+            <input type="search" id="log-search" class="log-search" placeholder="Filter logs…" aria-label="Filter engine logs">
+            <div class="tog" role="group" aria-label="Log severity filter">
+              <button type="button" id="log-filter-all" aria-pressed="true">All</button>
+              <span aria-hidden="true">·</span>
+              <button type="button" id="log-filter-warn" aria-pressed="false">Warn/Err</button>
+            </div>
+            <span class="sep-sm"></span>
+            <button type="button" class="btn q xs" id="btn-log-toggle">Connect</button>
+            <button type="button" class="btn q xs" id="btn-log-clear">Clear</button>
+          </div>
+        </div>
+        <pre class="log-box" id="engine-log" role="log" aria-live="off" tabindex="0"></pre>
+      </div>
     </div>
   </section>
 
   <!-- Detached Background Jobs Tray -->
-  <section id="jobs-tray" class="card" hidden>
+  <section id="jobs-tray" class="section-block" hidden>
     <div class="log-head">
       <span class="k">BACKGROUND JOBS</span>
       <span class="mono-meta" id="jobs-count"></span>
     </div>
-    <div id="jobs-list" class="jobs-list"></div>
-    <div id="job-stream-wrap" hidden>
+    <div id="jobs-list" class="list-rows"></div>
+    <div id="job-stream-wrap" class="job-stream" hidden>
       <div class="log-head sub-head">
         <span class="mono-meta" id="job-stream-title"></span>
         <div class="btn-row">
@@ -444,13 +491,13 @@
     <div class="k">EXACT PATHS</div>
     <pre id="confirm-paths" class="path-list"></pre>
   </div>
-  <label id="confirm-extra-wrap" class="check-row" style="margin-bottom: 12px;" hidden>
+  <label id="confirm-extra-wrap" class="check-row dialog-extra" hidden>
     <input type="checkbox" id="confirm-extra-check">
     <span id="confirm-extra-label"></span>
   </label>
   <form method="dialog" class="dialog-actions">
     <button type="submit" class="btn q" value="cancel" autofocus>Cancel</button>
-    <button type="submit" class="btn primary" value="confirm" id="confirm-ok">Confirm</button>
+    <button type="submit" class="btn" value="confirm" id="confirm-ok">Confirm</button>
   </form>
 </dialog>
 

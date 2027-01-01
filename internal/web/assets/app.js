@@ -12,6 +12,11 @@ window.BC = (() => {
     while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
     return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + units[i];
   };
+  const fmtGiB = (bytes) => {
+    const g = bytes / (1024 ** 3);
+    if (!Number.isFinite(g) || g <= 0) return '0';
+    return g >= 100 ? g.toFixed(0) : g.toFixed(1);
+  };
   const fmtTokens = (n) => (n && n > 0 ? Number(n).toLocaleString('en-US') : '—');
   const clock = () => new Date().toLocaleTimeString('en-GB');
 
@@ -111,7 +116,7 @@ window.BC = (() => {
 
       const okBtn = $('confirm-ok');
       okBtn.textContent = okLabel;
-      okBtn.className = danger ? 'btn danger' : 'btn primary';
+      okBtn.className = danger ? 'btn danger solid' : 'btn';
 
       dlg.returnValue = '';
       const onClose = () => {
@@ -174,6 +179,7 @@ window.BC = (() => {
       const hw = await api('hardware');
       state.hardware = hw;
       renderHardwareStrip();
+      window.BCViews?.renderModels();
       window.BCViews?.renderCacheBreakdown();
     } catch { /* non-fatal */ }
   }
@@ -217,18 +223,20 @@ window.BC = (() => {
     const h = ov.basalt?.health;
     const st = ov.basalt?.status;
     const active = eng.active === 'active';
-    const pill = $('strip-engine-state');
-    pill.textContent = active
+    const statusEl = $('strip-engine-state');
+    statusEl.textContent = active
       ? (h?.loading ? `Loading${h.percent != null ? ' ' + Math.round(h.percent) + '%' : '…'}` : 'Running')
       : (eng.active || 'Unknown');
-    pill.className = 'pill ' + (active ? (h?.loading ? 'warn' : 'ok') : (eng.active === 'failed' ? 'err' : ''));
+    statusEl.className = 'status ' + (active ? (h?.loading ? 'warn' : 'ok') : (eng.active === 'failed' ? 'err' : ''));
 
     const detail = [];
     if (st?.model && st?.loaded) detail.push(st.model);
     else if (h?.model && h?.loaded) detail.push(h.model);
     else if (h && !h.loaded && !h.loading) detail.push('Unloaded');
     else if (eng.unit) detail.push(eng.unit);
-    $('strip-engine-detail').textContent = detail.join(' · ') || '—';
+    const detailText = detail.join(' · ') || '—';
+    $('strip-engine-detail').textContent = detailText;
+    $('strip-engine-detail').title = detailText;
 
     // Last-request performance snippet from /v1/status.last_timings
     const perfEl = $('strip-engine-perf');
@@ -262,16 +270,21 @@ window.BC = (() => {
     if (!state.hardware && st?.machine) {
       const m = st.machine;
       if (m.gpu) {
-        $('strip-gpu-name').textContent = m.gpu.name.replace(/^NVIDIA GeForce /, '');
+        const usedG = (m.gpu.used_mib / 1024).toFixed(1);
+        const totG = (m.gpu.total_mib / 1024).toFixed(1);
+        const pct = m.gpu.total_mib > 0 ? Math.min(100, (m.gpu.used_mib / m.gpu.total_mib) * 100) : 0;
         $('strip-gpu-meta').textContent = `${Math.round(m.gpu.temp_c)}°C · ${Math.round(m.gpu.util_pct)}% · ${Math.round(m.gpu.power_w)}W`;
-        $('strip-vram-text').textContent = `${(m.gpu.used_mib / 1024).toFixed(1)} / ${(m.gpu.total_mib / 1024).toFixed(1)} GiB VRAM`;
-        $('strip-vram-bar').style.width = (m.gpu.total_mib > 0 ? Math.min(100, (m.gpu.used_mib / m.gpu.total_mib) * 100) : 0) + '%';
+        $('strip-vram-text').innerHTML = `${usedG} <span class="u">/ ${totG} GiB</span>`;
+        $('strip-vram-bar').style.width = pct + '%';
+        $('strip-gpu-name').textContent = m.gpu.name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
       }
       if (m.ram && m.ram.total_gib > 0) {
         const pct = Math.min(100, (m.ram.used_gib / m.ram.total_gib) * 100);
-        $('strip-ram-text').textContent = `${m.ram.used_gib.toFixed(1)} / ${m.ram.total_gib.toFixed(1)} GiB`;
+        const availG = Math.max(0, m.ram.total_gib - m.ram.used_gib);
+        $('strip-ram-text').innerHTML = `${m.ram.used_gib.toFixed(1)} <span class="u">/ ${m.ram.total_gib.toFixed(1)} GiB</span>`;
         $('strip-ram-pct').textContent = `${Math.round(pct)}%`;
         $('strip-ram-bar').style.width = pct + '%';
+        $('strip-ram-sub').textContent = `${availG.toFixed(1)} GiB available`;
       }
     }
 
@@ -285,20 +298,24 @@ window.BC = (() => {
     const gpuBody = $('strip-gpu-body');
     if (hw.gpus && hw.gpus.length === 1) {
       const g = hw.gpus[0];
-      $('strip-gpu-meta').textContent = `${Math.round(g.temp_c)}°C · ${Math.round(g.util_pct)}% · ${Math.round(g.power_w)}W`;
+      const shortName = g.name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
+      const usedG = (g.mem_used_mib / 1024).toFixed(1);
+      const totG = (g.mem_total_mib / 1024).toFixed(1);
       const pct = g.mem_total_mib > 0 ? Math.min(100, (g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+      $('strip-gpu-meta').textContent = `${Math.round(g.temp_c)}°C · ${Math.round(g.util_pct)}% · ${Math.round(g.power_w)}W`;
       gpuBody.innerHTML = `
-        <div class="strip-val">${esc(g.name.replace(/^NVIDIA GeForce /, ''))}</div>
-        <div class="bar-wrap"><div class="bar"><div class="bar-fill accent" style="width:${pct}%"></div></div>
-        <span class="mono-meta">${(g.mem_used_mib / 1024).toFixed(1)} / ${(g.mem_total_mib / 1024).toFixed(1)} GiB VRAM</span></div>`;
+        <div class="strip-val">${usedG} <span class="u">/ ${totG} GiB</span></div>
+        <div class="bar4"><i class="vram" style="width:${pct}%"></i></div>
+        <div class="mono-meta strip-sub">${esc(shortName)}</div>`;
     } else if (hw.gpus && hw.gpus.length > 1) {
       $('strip-gpu-meta').textContent = `${hw.gpus.length} GPUs`;
       gpuBody.innerHTML = hw.gpus.map((g) => {
+        const shortName = g.name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
         const pct = g.mem_total_mib > 0 ? Math.min(100, (g.mem_used_mib / g.mem_total_mib) * 100) : 0;
         return `<div class="gpu-mini">
-          <div class="strip-head"><span class="mono-meta">GPU ${g.index} · ${esc(g.name.replace(/^NVIDIA GeForce /, ''))}</span>
+          <div class="strip-head"><span class="mono-meta">GPU ${g.index} · ${esc(shortName)}</span>
           <span class="mono-meta">${Math.round(g.temp_c)}°C · ${(g.mem_used_mib / 1024).toFixed(1)}/${(g.mem_total_mib / 1024).toFixed(1)}G</span></div>
-          <div class="bar"><div class="bar-fill accent" style="width:${pct}%"></div></div>
+          <div class="bar4"><i class="vram" style="width:${pct}%"></i></div>
         </div>`;
       }).join('');
     } else {
@@ -309,21 +326,30 @@ window.BC = (() => {
     if (hw.ram && hw.ram.total_kib > 0) {
       const usedG = (hw.ram.used_kib / 1048576).toFixed(1);
       const totG = (hw.ram.total_kib / 1048576).toFixed(1);
+      const availG = Math.max(0, (hw.ram.total_kib - hw.ram.used_kib) / 1048576).toFixed(1);
       const pct = Math.min(100, (hw.ram.used_kib / hw.ram.total_kib) * 100);
-      $('strip-ram-text').textContent = `${usedG} / ${totG} GiB`;
+      $('strip-ram-text').innerHTML = `${usedG} <span class="u">/ ${totG} GiB</span>`;
       $('strip-ram-pct').textContent = `${Math.round(pct)}%`;
-      $('strip-ram-bar').style.width = pct + '%';
+      const ramBar = $('strip-ram-bar');
+      ramBar.style.width = pct + '%';
+      ramBar.className = pct >= 95 ? 'err' : pct >= 88 ? 'warn' : '';
+      $('strip-ram-sub').textContent = `${availG} GiB available`;
     } else {
       $('strip-ram-text').textContent = 'Unavailable';
       $('strip-ram-pct').textContent = '—';
+      $('strip-ram-sub').textContent = '—';
     }
 
     if (hw.disk && hw.disk.total_bytes > 0) {
       const pct = Math.min(100, (hw.disk.used_bytes / hw.disk.total_bytes) * 100);
-      $('strip-disk-text').textContent = `${fmtBytes(hw.models_total_bytes || 0)} models`;
+      const usedGiB = fmtGiB(hw.disk.used_bytes);
+      const totalGiB = fmtGiB(hw.disk.total_bytes);
       $('strip-disk-free').textContent = `${fmtBytes(hw.disk.available_bytes)} free`;
-      $('strip-disk-bar').style.width = pct + '%';
-      $('strip-cache-text').textContent = `${fmtBytes(hw.cache_total_bytes || 0)} NVMe cache`;
+      $('strip-disk-text').innerHTML = `${usedGiB} <span class="u">/ ${totalGiB} GiB</span>`;
+      const diskBar = $('strip-disk-bar');
+      diskBar.style.width = pct + '%';
+      diskBar.className = pct >= 95 ? 'err' : pct >= 85 ? 'warn' : '';
+      $('strip-cache-text').textContent = `Models ${fmtBytes(hw.models_total_bytes || 0)} · Cache ${fmtBytes(hw.cache_total_bytes || 0)}`;
     }
   }
 
@@ -346,10 +372,12 @@ window.BC = (() => {
           addBtn = `<button type="button" class="btn xs" data-job-add-cfg="${esc(outPath)}">Add to Config</button>`;
         }
       }
-      return `<div class="job-row">
-        <div><strong>${esc(j.title)}</strong> <span class="mono-meta">${esc(j.kind)} · ${esc(j.id)}</span></div>
-        <div class="btn-row">
-          <span class="pill ${cls}">${esc(j.status)}</span>
+      return `<div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">${esc(j.title)} <span class="mono-meta">${esc(j.kind)} · ${esc(j.id)}</span></div>
+        </div>
+        <div class="list-row-right">
+          <span class="status ${cls}">${esc(j.status)}</span>
           ${addBtn}
           <button type="button" class="btn q xs" data-job-watch="${esc(j.id)}">Logs</button>
           ${j.status === 'running' ? `<button type="button" class="btn danger xs" data-job-cancel="${esc(j.id)}">Cancel</button>` : ''}
@@ -378,8 +406,13 @@ window.BC = (() => {
         const ev = JSON.parse(e.data);
         if (ev.type === 'line' && ev.line) {
           const box = $('job-log');
-          box.textContent += ev.line + '\n';
-          box.scrollTop = box.scrollHeight;
+          const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 32;
+          const span = document.createElement('span');
+          const lvl = logLevel(ev.line);
+          span.className = 'log-line' + (lvl ? ' ' + lvl : '');
+          span.textContent = ev.line;
+          box.appendChild(span);
+          if (atBottom) box.scrollTop = box.scrollHeight;
         } else if (ev.type === 'state' && ev.snapshot) {
           const s = ev.snapshot;
           $('job-stream-title').textContent = `${s.title} · ${s.status}`;
@@ -407,37 +440,66 @@ window.BC = (() => {
     if (btn) btn.textContent = 'Connect';
   }
 
-  function renderLogLines() {
+  function logLevel(line) {
+    if (/(?:\[error\]|\b(?:error|err|fatal|crit|critical|panic|traceback|exception|oom)\b|\bfailed\b|\bfailure\b|\bkilled\b)/i.test(line)) {
+      return 'err';
+    }
+    if (/(?:\[warn(?:ing)?\]|\b(?:warn|warning)\b)/i.test(line)) {
+      return 'warn';
+    }
+    return '';
+  }
+
+  let logRenderPending = false;
+  let logPendingForceBottom = false;
+  function scheduleLogRender(forceBottom = false) {
+    if (forceBottom) logPendingForceBottom = true;
+    if (logRenderPending) return;
+    logRenderPending = true;
+    requestAnimationFrame(() => {
+      const fb = logPendingForceBottom;
+      logRenderPending = false;
+      logPendingForceBottom = false;
+      renderLogLines(fb);
+    });
+  }
+
+  function renderLogLines(forceBottom = false) {
     const box = $('engine-log');
+    const atBottom = forceBottom || (box.scrollHeight - box.scrollTop - box.clientHeight < 32);
     let lines = state.logLines;
     if (state.logFilter === 'warn') {
-      lines = lines.filter((l) => /warn|error|fail|crit|traceback|exception/i.test(l));
+      lines = lines.filter((l) => logLevel(l) !== '');
     }
     if (state.logSearch) {
       const q = state.logSearch.toLowerCase();
       lines = lines.filter((l) => l.toLowerCase().includes(q));
     }
-    box.textContent = lines.join('\n');
-    box.scrollTop = box.scrollHeight;
+    box.innerHTML = lines.map((l) => {
+      const lvl = logLevel(l);
+      return `<span class="log-line${lvl ? ' ' + lvl : ''}">${esc(l)}</span>`;
+    }).join('');
+    if (atBottom) box.scrollTop = box.scrollHeight;
   }
 
   function connectLogStream() {
     if (state.logSource) return;
     state.logLines = [];
     $('btn-log-toggle').textContent = 'Disconnect';
-    $('engine-log').textContent = 'Connecting to journalctl…\n';
+    $('engine-log').innerHTML = '<span class="log-line">Connecting to journalctl…</span>';
     const es = new EventSource('/api/logs/stream?tail=150');
     state.logSource = es;
+    const connectedAt = Date.now();
     es.onmessage = (e) => {
       try {
         const ev = JSON.parse(e.data);
         if (ev.line) {
           state.logLines.push(ev.line);
           if (state.logLines.length > 1500) state.logLines.shift();
-          renderLogLines();
+          scheduleLogRender(Date.now() - connectedAt < 500);
         } else if (ev.error) {
           state.logLines.push('[error] ' + ev.error);
-          renderLogLines();
+          scheduleLogRender(false);
         }
       } catch { /* ignore */ }
     };
@@ -445,7 +507,7 @@ window.BC = (() => {
       if (state.logSource === es) {
         stopLogStream();
         state.logLines.push('[stream closed]');
-        renderLogLines();
+        scheduleLogRender(false);
       }
     };
   }
@@ -473,6 +535,9 @@ window.BC = (() => {
   $('btn-live').addEventListener('click', () => {
     state.liveEnabled = !state.liveEnabled;
     $('btn-live').setAttribute('aria-pressed', String(state.liveEnabled));
+    const dot = $('live-dot');
+    dot.textContent = state.liveEnabled ? 'Live' : 'Paused';
+    dot.className = state.liveEnabled ? 'status ok' : 'status';
     if (state.liveEnabled) scheduleNextPoll();
     else clearTimeout(state.pollTimer);
   });
@@ -555,13 +620,13 @@ window.BC = (() => {
     state.logFilter = 'all';
     $('log-filter-all').setAttribute('aria-pressed', 'true');
     $('log-filter-warn').setAttribute('aria-pressed', 'false');
-    renderLogLines();
+    renderLogLines(true);
   });
   $('log-filter-warn').addEventListener('click', () => {
     state.logFilter = 'warn';
     $('log-filter-all').setAttribute('aria-pressed', 'false');
     $('log-filter-warn').setAttribute('aria-pressed', 'true');
-    renderLogLines();
+    renderLogLines(true);
   });
 
   // Boot immediately

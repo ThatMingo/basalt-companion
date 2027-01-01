@@ -31,12 +31,14 @@ func TestReadRAMAndScanCacheDirs(t *testing.T) {
 	}
 
 	cacheRoot := filepath.Join(dir, "cache")
-	h1 := filepath.Join(cacheRoot, "2f862daa60b86a82", "conversations")
+	hashDir := filepath.Join(cacheRoot, "2f862daa60b86a82")
+	h1 := filepath.Join(hashDir, "conversations")
 	_ = os.MkdirAll(h1, 0o755)
 	_ = os.WriteFile(filepath.Join(h1, "c1.bin"), make([]byte, 4096), 0o644)
+	_ = os.WriteFile(filepath.Join(hashDir, "engine.log"), make([]byte, 512), 0o644)
 
 	entries, total := ScanCacheDirs(context.Background(), cacheRoot, nil)
-	if len(entries) != 1 || entries[0].Key != "2f862daa60b86a82" || total != 4096 {
+	if len(entries) != 1 || entries[0].Key != "2f862daa60b86a82" || total != 4608 || entries[0].ConversationsBytes != 4096 {
 		t.Fatalf("unexpected cache scan: entries=%+v total=%d", entries, total)
 	}
 

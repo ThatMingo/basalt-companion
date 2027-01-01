@@ -23,10 +23,10 @@ basalt-companion uninstall   # stops & removes the service and binary
 
 ## Features
 
-- **Models & Storage:** Pure-Go `BASALTMF` (v2/v3) scanner, live `/v1/status` model state + last-request tok/s & draft acceptance, live load `%` progress, load/unload/sleep/wake/trim, 1-click **Add to Config**, model deletion with optional NVMe conversation cache removal, and orphaned cache cleanup.
+- **Models & Storage:** Pure-Go `BASALTMF` (v2/v3) scanner, live `/v1/status` model state + last-request tok/s & draft acceptance, live load `%` progress, load/unload/sleep/wake/trim, inline per-model NVMe conversation cache capacity bars (against `conversation-cache-disk-mib`), safe cache clearing (live RAM + NVMe via Basalt-Ada `POST /v1/cache/clear` for loaded models, `conversations/` disk clear preserving `engine.log` for unloaded packs, plus automatic orphaned cache detection), 1-click **Add to Config**, and model deletion with optional cache removal.
 - **Download & Pack Studio:** Hugging Face `.basalt` and `.gguf` downloads via `uv tool run hf download` with `.cache/huggingface` cleanup, automatic reuse of bundled `current/tools/convert/convert.py` (or existing `~/basalt/repo` / sparse `tools/` sync), GGUF conversion wizard with mandatory `--dry-run` disk verification, and live SSE job logs.
 - **Config v2 Editor & Preflight:** Clean Basic + Advanced Form view and Raw JSONC editor preserving all extra fields, lossy speed-flag badge (`answer-room: 0` is lossless and not flagged), mandatory `bin/basalt config check` + `bin/basalt doctor` validation before saving, atomic `.bak` backups, and 1-click restore.
-- **Engine, Releases & Self-Update:** `systemd` start/stop/restart, live `journalctl` streaming with search/warn filter, staged Basalt-Ada GitHub release installs (`uv sync --locked` + `doctor` gate + atomic `current` symlink flip + 1-click rollback + delete old versions), and 1-click Companion self-update.
+- **Engine, Releases & Self-Update:** `systemd` start/stop/restart, live `journalctl` streaming with search, `Warn/Err` filter, and yellow/red warning/error highlighting, staged Basalt-Ada GitHub release installs (`uv sync --locked` + `doctor` gate + atomic `current` symlink flip + 1-click rollback + delete old versions), and 1-click Companion self-update.
 
 ## Optional CLI Flags
 

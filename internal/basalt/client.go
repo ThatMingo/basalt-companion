@@ -374,3 +374,9 @@ func (c *Client) Trim(ctx context.Context) (map[string]any, error) {
 	_, err := c.doJSON(ctx, http.MethodPost, "/v1/trim", 90*time.Second, true, map[string]any{}, &res)
 	return res, err
 }
+
+func (c *Client) ClearCache(ctx context.Context) (map[string]any, error) {
+	var res map[string]any
+	_, err := c.doJSON(ctx, http.MethodPost, "/v1/cache/clear", 5*time.Minute, true, map[string]any{}, &res)
+	return res, err
+}
