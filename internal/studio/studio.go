@@ -31,13 +31,11 @@ var (
 	safeOutRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+\.basalt$`)
 )
 
-// HFFile represents a .basalt file listed in a Hugging Face repo.
 type HFFile struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
 }
 
-// GGUFEntry describes a local GGUF file (or grouped multi-part shard set).
 type GGUFEntry struct {
 	Path       string `json:"path"`
 	Name       string `json:"name"`
@@ -46,35 +44,32 @@ type GGUFEntry struct {
 	TotalBytes int64  `json:"total_bytes"`
 }
 
-// RepoStatus reports availability of convert.py sources.
 type RepoStatus struct {
-	CloneDir       string `json:"clone_dir"`
-	CloneAvailable bool   `json:"clone_available"`
-	CloneCommit    string `json:"clone_commit,omitempty"`
-	CloneDate      string `json:"clone_date,omitempty"`
 	BundledPath    string `json:"bundled_path,omitempty"`
 	BundledReady   bool   `json:"bundled_ready"`
+	RepoDir        string `json:"repo_dir,omitempty"`
+	RepoAvailable  bool   `json:"repo_available"`
+	RepoCommit     string `json:"repo_commit,omitempty"`
+	RepoDate       string `json:"repo_date,omitempty"`
 	UVPath         string `json:"uv_path,omitempty"`
 	PythonPath     string `json:"python_path,omitempty"`
 }
 
-// ConvertRequest describes parameters for tools/convert/convert.py.
 type ConvertRequest struct {
-	Source       string   `json:"source"` // "clone" or "bundled"
+	Source       string   `json:"source"` // "bundled" (default) or "repo"
 	PrimaryGGUF  string   `json:"primary_gguf"`
-	ExtraGGUFs   []string `json:"extra_ggufs,omitempty"` // repeatable --gguf (e.g., companion ngram or extra shards)
+	ExtraGGUFs   []string `json:"extra_ggufs,omitempty"`
 	SectionsFrom string   `json:"sections_from,omitempty"`
 	MMProj       string   `json:"mmproj,omitempty"`
 	NoVision     bool     `json:"no_vision"`
 	CompatBF16   bool     `json:"compat_bf16"`
-	PleQ         string   `json:"ple_q,omitempty"` // "", "q8_0", "iq4_nl", "bf16"
+	PleQ         string   `json:"ple_q,omitempty"`
 	Name         string   `json:"name,omitempty"`
 	Workers      int      `json:"workers,omitempty"`
-	OutName      string   `json:"out_name"` // filename inside modelsDir (must end in .basalt)
+	OutName      string   `json:"out_name"`
 	Force        bool     `json:"force"`
 }
 
-// DryRunReport holds parsed results from convert.py --dry-run plus disk-space verification.
 type DryRunReport struct {
 	OK             bool     `json:"ok"`
 	Command        []string `json:"command"`
@@ -89,7 +84,6 @@ type DryRunReport struct {
 	Error          string   `json:"error,omitempty"`
 }
 
-// ResolveUV finds `uv` on PATH or in $HOME/.local/bin/uv.
 func ResolveUV() (string, error) {
 	if p, err := exec.LookPath("uv"); err == nil {
 		return p, nil
@@ -103,12 +97,15 @@ func ResolveUV() (string, error) {
 	return "", errors.New("uv not found on PATH or in ~/.local/bin/uv")
 }
 
-// ResolvePython prefers the active Basalt-Ada venv interpreter, falling back to python3.
 func ResolvePython(installRoot string) string {
 	if installRoot != "" {
-		venvPy := filepath.Join(installRoot, "current", ".venv", "bin", "python")
-		if info, err := os.Stat(venvPy); err == nil && !info.IsDir() {
-			return venvPy
+		for _, cand := range []string{
+			filepath.Join(installRoot, "current", ".venv", "bin", "python"),
+			filepath.Join(installRoot, ".venv", "bin", "python"),
+		} {
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand
+			}
 		}
 	}
 	if p, err := exec.LookPath("python3"); err == nil {
@@ -117,7 +114,6 @@ func ResolvePython(installRoot string) string {
 	return "python3"
 }
 
-// ValidateHFRepo checks that repo has owner/name format without traversal.
 func ValidateHFRepo(repo string) error {
 	repo = strings.TrimSpace(repo)
 	if !hfRepoRe.MatchString(repo) || strings.Contains(repo, "..") {
@@ -126,30 +122,34 @@ func ValidateHFRepo(repo string) error {
 	return nil
 }
 
-// ValidateHFFile checks that a requested Hugging Face file is a safe relative .basalt path.
 func ValidateHFFile(file string) error {
 	file = strings.TrimSpace(file)
 	if file == "" || strings.HasPrefix(file, "/") || strings.Contains(file, "\\") || strings.Contains(file, "..") {
 		return fmt.Errorf("invalid filename: %q", file)
 	}
-	if !strings.HasSuffix(strings.ToLower(file), ".basalt") {
-		return fmt.Errorf("only .basalt files are supported: %q", file)
+	low := strings.ToLower(file)
+	if !strings.HasSuffix(low, ".basalt") && !strings.HasSuffix(low, ".gguf") {
+		return fmt.Errorf("only .basalt or .gguf files are supported: %q", file)
 	}
 	return nil
 }
 
-// ListHFBasaltFiles queries the Hugging Face Hub API for .basalt files in a repository.
-func ListHFBasaltFiles(ctx context.Context, apiBase, repo string) ([]HFFile, error) {
+// ListHFFiles queries the Hugging Face Hub API for .basalt (or .gguf when ext=".gguf") files in a repo.
+func ListHFFiles(ctx context.Context, apiBase, repo, ext string) ([]HFFile, error) {
 	if err := ValidateHFRepo(repo); err != nil {
 		return nil, err
 	}
 	if apiBase == "" {
 		apiBase = "https://huggingface.co"
 	}
+	if ext == "" {
+		ext = ".basalt"
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	endpoint := strings.TrimRight(apiBase, "/") + "/api/models/" + url.PathEscape(strings.Split(repo, "/")[0]) + "/" + url.PathEscape(strings.Split(repo, "/")[1]) + "/tree/main?recursive=true"
+	parts := strings.Split(strings.TrimSpace(repo), "/")
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/models/" + url.PathEscape(parts[0]) + "/" + url.PathEscape(parts[1]) + "/tree/main?recursive=true"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -157,8 +157,7 @@ func ListHFBasaltFiles(ctx context.Context, apiBase, repo string) ([]HFFile, err
 	if tok := os.Getenv("HF_TOKEN"); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach Hugging Face Hub: %w", err)
 	}
@@ -179,7 +178,7 @@ func ListHFBasaltFiles(ctx context.Context, apiBase, repo string) ([]HFFile, err
 	}
 	var out []HFFile
 	for _, it := range items {
-		if it.Type != "file" || !strings.HasSuffix(strings.ToLower(it.Path), ".basalt") {
+		if it.Type != "file" || !strings.HasSuffix(strings.ToLower(it.Path), ext) {
 			continue
 		}
 		sz := it.Size
@@ -192,16 +191,15 @@ func ListHFBasaltFiles(ctx context.Context, apiBase, repo string) ([]HFFile, err
 	return out, nil
 }
 
-// BuildHFDownloadArgs builds arguments for `uv tool run --from huggingface-hub hf download ...`.
 func BuildHFDownloadArgs(repo string, files []string, destDir string) ([]string, error) {
 	if err := ValidateHFRepo(repo); err != nil {
 		return nil, err
 	}
 	if len(files) == 0 {
-		return nil, errors.New("select at least one .basalt file to download")
+		return nil, errors.New("select at least one file to download")
 	}
 	if destDir == "" {
-		return nil, errors.New("models directory is not configured")
+		return nil, errors.New("destination directory is not configured")
 	}
 	args := []string{"tool", "run", "--from", "huggingface-hub", "hf", "download", strings.TrimSpace(repo)}
 	for _, f := range files {
@@ -214,23 +212,20 @@ func BuildHFDownloadArgs(repo string, files []string, destDir string) ([]string,
 	return args, nil
 }
 
-// CheckDiskHeadroom verifies that destDir has at least needed + 512 MiB available.
 func CheckDiskHeadroom(destDir string, needed uint64) (free uint64, ok bool) {
 	disk := hardware.StatDisk(destDir)
 	if disk == nil {
-		return 0, true // cannot determine; allow caller to proceed with warning
+		return 0, true
 	}
 	const margin = 512 << 20
 	return disk.AvailableBytes, disk.AvailableBytes >= needed+margin
 }
 
-// CleanLocalHFCache removes the `.cache/huggingface` metadata folder created by
-// `hf download --local-dir <modelsDir>` and removes `.cache` if empty.
-func CleanLocalHFCache(modelsDir string) error {
-	if strings.TrimSpace(modelsDir) == "" {
+func CleanLocalHFCache(dir string) error {
+	if strings.TrimSpace(dir) == "" {
 		return nil
 	}
-	cacheDir := filepath.Join(filepath.Clean(modelsDir), ".cache")
+	cacheDir := filepath.Join(filepath.Clean(dir), ".cache")
 	hfDir := filepath.Join(cacheDir, "huggingface")
 	info, err := os.Lstat(hfDir)
 	if err != nil {
@@ -245,61 +240,78 @@ func CleanLocalHFCache(modelsDir string) error {
 	if err := os.RemoveAll(hfDir); err != nil {
 		return err
 	}
-	// Remove parent .cache only if now empty (os.Remove fails safely if non-empty).
 	_ = os.Remove(cacheDir)
 	return nil
 }
 
-// GetRepoStatus reports converter repo and toolchain availability.
+// resolveRepoDir reuses an existing <installRoot>/repo if present, otherwise falls back to stateDir/tools-repo.
+func resolveRepoDir(stateDir, installRoot string) string {
+	if installRoot != "" {
+		existing := filepath.Join(installRoot, "repo")
+		if _, err := os.Stat(filepath.Join(existing, "tools", "convert", "convert.py")); err == nil {
+			return existing
+		}
+	}
+	return filepath.Join(stateDir, "tools-repo")
+}
+
 func GetRepoStatus(stateDir, installRoot string) RepoStatus {
-	cloneDir := filepath.Join(stateDir, "basalt-ada-repo")
+	repoDir := resolveRepoDir(stateDir, installRoot)
 	st := RepoStatus{
-		CloneDir:   cloneDir,
+		RepoDir:    repoDir,
 		PythonPath: ResolvePython(installRoot),
 	}
 	if uv, err := ResolveUV(); err == nil {
 		st.UVPath = uv
 	}
-	if _, err := os.Stat(filepath.Join(cloneDir, "tools", "convert", "convert.py")); err == nil {
-		st.CloneAvailable = true
-		if out, err := exec.Command("git", "-C", cloneDir, "rev-parse", "--short", "HEAD").Output(); err == nil {
-			st.CloneCommit = strings.TrimSpace(string(out))
-		}
-		if out, err := exec.Command("git", "-C", cloneDir, "show", "-s", "--format=%cs", "HEAD").Output(); err == nil {
-			st.CloneDate = strings.TrimSpace(string(out))
+	if installRoot != "" {
+		for _, cand := range []string{
+			filepath.Join(installRoot, "current", "tools", "convert", "convert.py"),
+			filepath.Join(installRoot, "tools", "convert", "convert.py"),
+		} {
+			if _, err := os.Stat(cand); err == nil {
+				st.BundledPath = cand
+				st.BundledReady = true
+				break
+			}
 		}
 	}
-	if installRoot != "" {
-		bundled := filepath.Join(installRoot, "current", "tools", "convert", "convert.py")
-		if _, err := os.Stat(bundled); err == nil {
-			st.BundledPath = bundled
-			st.BundledReady = true
+	if _, err := os.Stat(filepath.Join(repoDir, "tools", "convert", "convert.py")); err == nil {
+		st.RepoAvailable = true
+		if out, err := exec.Command("git", "-C", repoDir, "rev-parse", "--short", "HEAD").Output(); err == nil {
+			st.RepoCommit = strings.TrimSpace(string(out))
+		}
+		if out, err := exec.Command("git", "-C", repoDir, "show", "-s", "--format=%cs", "HEAD").Output(); err == nil {
+			st.RepoDate = strings.TrimSpace(string(out))
 		}
 	}
 	return st
 }
 
-// SyncConverterRepo performs an on-demand shallow clone (or fast update) of KurrynDev13/Basalt-Ada.
-func SyncConverterRepo(ctx context.Context, stateDir string, logf func(string, ...any)) (string, error) {
-	cloneDir := filepath.Join(stateDir, "basalt-ada-repo")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(filepath.Join(cloneDir, ".git")); err == nil {
-		logf("Updating shallow clone at %s", cloneDir)
-		if err := jobs.StreamCommand(ctx, exec.Command("git", "-C", cloneDir, "fetch", "--depth", "1", "origin"), logf); err != nil {
+// SyncConverterRepo updates existing <installRoot>/repo or sparse-clones ONLY `tools` into stateDir.
+func SyncConverterRepo(ctx context.Context, stateDir, installRoot string, logf func(string, ...any)) (string, error) {
+	repoDir := resolveRepoDir(stateDir, installRoot)
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil {
+		logf("Updating converter repo at %s…", repoDir)
+		if err := jobs.StreamCommand(ctx, exec.Command("git", "-C", repoDir, "fetch", "--depth", "1", "origin"), logf); err != nil {
 			return "", fmt.Errorf("git fetch failed: %w", err)
 		}
-		if err := jobs.StreamCommand(ctx, exec.Command("git", "-C", cloneDir, "reset", "--hard", "FETCH_HEAD"), logf); err != nil {
+		if err := jobs.StreamCommand(ctx, exec.Command("git", "-C", repoDir, "reset", "--hard", "FETCH_HEAD"), logf); err != nil {
 			return "", fmt.Errorf("git reset failed: %w", err)
 		}
 	} else {
-		logf("Cloning %s (depth 1) into %s", BasaltAdaRepoURL, cloneDir)
-		if err := jobs.StreamCommand(ctx, exec.Command("git", "clone", "--depth", "1", BasaltAdaRepoURL, cloneDir), logf); err != nil {
+		if err := os.MkdirAll(filepath.Dir(repoDir), 0o755); err != nil {
+			return "", err
+		}
+		logf("Sparse-cloning tools/ from %s into %s…", BasaltAdaRepoURL, repoDir)
+		if err := jobs.StreamCommand(ctx, exec.Command("git", "clone", "--depth", "1", "--filter=blob:none", "--sparse", BasaltAdaRepoURL, repoDir), logf); err != nil {
 			return "", fmt.Errorf("git clone failed: %w", err)
 		}
+		if err := jobs.StreamCommand(ctx, exec.Command("git", "-C", repoDir, "sparse-checkout", "set", "tools"), logf); err != nil {
+			return "", fmt.Errorf("git sparse-checkout failed: %w", err)
+		}
 	}
-	out, err := exec.Command("git", "-C", cloneDir, "rev-parse", "--short", "HEAD").Output()
+	out, err := exec.Command("git", "-C", repoDir, "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return "", nil
 	}
@@ -308,7 +320,6 @@ func SyncConverterRepo(ctx context.Context, stateDir string, logf func(string, .
 	return commit, nil
 }
 
-// ScanGGUFs scans root (up to depth 2) for GGUF files, grouping multi-part shards and tagging mmproj/ngram companions.
 func ScanGGUFs(root string) ([]GGUFEntry, error) {
 	if root == "" {
 		return nil, nil
@@ -396,41 +407,34 @@ func classifyGGUF(name string) string {
 	}
 }
 
-// ResolveConvertScript returns the convert.py path based on requested source ("clone" or "bundled").
+// ResolveConvertScript prefers the bundled convert.py inside current Basalt-Ada by default,
+// or uses the repo clone when requested.
 func ResolveConvertScript(source, stateDir, installRoot string) (string, error) {
-	cloneScript := filepath.Join(stateDir, "basalt-ada-repo", "tools", "convert", "convert.py")
-	bundledScript := ""
-	if installRoot != "" {
-		bundledScript = filepath.Join(installRoot, "current", "tools", "convert", "convert.py")
-	}
+	st := GetRepoStatus(stateDir, installRoot)
+	repoScript := filepath.Join(st.RepoDir, "tools", "convert", "convert.py")
+
 	switch source {
+	case "repo", "clone":
+		if st.RepoAvailable {
+			return repoScript, nil
+		}
+		return "", errors.New("converter repo not synced yet; click Sync Converter Tools first")
 	case "bundled":
-		if bundledScript != "" {
-			if _, err := os.Stat(bundledScript); err == nil {
-				return bundledScript, nil
-			}
+		if st.BundledReady {
+			return st.BundledPath, nil
 		}
 		return "", errors.New("bundled tools/convert/convert.py not found in current Basalt-Ada install")
-	case "clone":
-		if _, err := os.Stat(cloneScript); err == nil {
-			return cloneScript, nil
-		}
-		return "", errors.New("Basalt-Ada converter repo not cloned yet; click Sync Converter Tools first")
 	default:
-		if _, err := os.Stat(cloneScript); err == nil {
-			return cloneScript, nil
+		if st.BundledReady {
+			return st.BundledPath, nil
 		}
-		if bundledScript != "" {
-			if _, err := os.Stat(bundledScript); err == nil {
-				return bundledScript, nil
-			}
+		if st.RepoAvailable {
+			return repoScript, nil
 		}
-		return "", errors.New("convert.py not found; click Sync Converter Tools to shallow-clone KurrynDev13/Basalt-Ada")
+		return "", errors.New("convert.py not found; click Sync Converter Tools")
 	}
 }
 
-// BuildConvertArgs validates ConvertRequest and builds exact CLI flags for tools/convert/convert.py.
-// Companion n-gram and additional GGUFs are passed by repeating --gguf.
 func BuildConvertArgs(scriptPath, modelsDir string, req ConvertRequest, dryRun bool) ([]string, string, error) {
 	if scriptPath == "" {
 		return nil, "", errors.New("convert.py path is empty")
@@ -450,10 +454,9 @@ func BuildConvertArgs(scriptPath, modelsDir string, req ConvertRequest, dryRun b
 	}
 	outPath := filepath.Join(filepath.Clean(modelsDir), outName)
 
-	// Enforce convert.py mutual exclusions up front.
 	if req.SectionsFrom != "" {
 		if req.MMProj != "" || req.NoVision {
-			return nil, "", errors.New("--sections-from already supplies vision/drafter sections and cannot be combined with --mmproj or --no-vision")
+			return nil, "", errors.New("--sections-from cannot be combined with --mmproj or --no-vision")
 		}
 		if _, err := os.Stat(req.SectionsFrom); err != nil {
 			return nil, "", fmt.Errorf("--sections-from pack not found: %s", req.SectionsFrom)
@@ -497,7 +500,7 @@ func BuildConvertArgs(scriptPath, modelsDir string, req ConvertRequest, dryRun b
 		case "q8_0", "iq4_nl", "bf16":
 			args = append(args, "--ple-q", req.PleQ)
 		default:
-			return nil, "", fmt.Errorf("invalid --ple-q value: %q (must be q8_0, iq4_nl, or bf16)", req.PleQ)
+			return nil, "", fmt.Errorf("invalid --ple-q value: %q", req.PleQ)
 		}
 	}
 	if name := strings.TrimSpace(req.Name); name != "" {
@@ -519,7 +522,6 @@ func BuildConvertArgs(scriptPath, modelsDir string, req ConvertRequest, dryRun b
 	return args, outPath, nil
 }
 
-// ParseDryRunOutput parses stdout/stderr from `convert.py --dry-run`.
 func ParseDryRunOutput(out string) (sections int, bytes uint64, gib float64, outPath string, ok bool) {
 	m := dryRunSumRe.FindStringSubmatch(out)
 	if m == nil {
@@ -532,7 +534,6 @@ func ParseDryRunOutput(out string) (sections int, bytes uint64, gib float64, out
 	return sections, bytes, gib, outPath, true
 }
 
-// RunDryRun runs convert.py --dry-run and verifies disk headroom on modelsDir.
 func RunDryRun(ctx context.Context, pythonBin, scriptPath, modelsDir string, req ConvertRequest) (DryRunReport, error) {
 	args, outPath, err := BuildConvertArgs(scriptPath, modelsDir, req, true)
 	if err != nil {
@@ -555,6 +556,23 @@ func RunDryRun(ctx context.Context, pythonBin, scriptPath, modelsDir string, req
 		RawOutput:     rawOut,
 	}
 	if runErr != nil {
+		low := strings.ToLower(rawOut)
+		// Some Basalt-Ada architectures (nemochonk, muse-glimmer, inkling2) do not support --dry-run.
+		if strings.Contains(low, "dry-run is not supported") || strings.Contains(low, "nemochonk takes") || strings.Contains(low, "muse glimmer needs") {
+			est := estimateInputBytes(req)
+			free, enough := CheckDiskHeadroom(modelsDir, est)
+			report.EstimatedBytes = est
+			report.EstimatedGiB = float64(est) / (1 << 30)
+			report.FreeBytes = free
+			report.EnoughDisk = enough
+			report.OK = enough
+			report.RawOutput = rawOut + "\n(Note: convert.py does not support --dry-run for this architecture; disk headroom estimated from input GGUF size.)"
+			if !enough {
+				report.Error = fmt.Sprintf("insufficient free disk space: estimated ~%.2f GiB (+0.5 GiB headroom), only %.2f GiB free",
+					report.EstimatedGiB, float64(free)/(1<<30))
+			}
+			return report, nil
+		}
 		report.OK = false
 		report.Error = fmt.Sprintf("dry-run failed: %v", runErr)
 		return report, nil
@@ -580,4 +598,34 @@ func RunDryRun(ctx context.Context, pythonBin, scriptPath, modelsDir string, req
 			float64(report.EstimatedBytes)/(1<<30), float64(free)/(1<<30))
 	}
 	return report, nil
+}
+
+func estimateInputBytes(req ConvertRequest) uint64 {
+	var total uint64
+	addPath := func(p string) {
+		if p == "" {
+			return
+		}
+		base := filepath.Base(p)
+		if m := ggufShardRe.FindStringSubmatch(base); m != nil {
+			if matches, err := filepath.Glob(filepath.Join(filepath.Dir(p), m[1]+"-*-of-"+m[3]+".gguf")); err == nil {
+				for _, f := range matches {
+					if info, err := os.Stat(f); err == nil {
+						total += uint64(max(info.Size(), 0))
+					}
+				}
+				return
+			}
+		}
+		if info, err := os.Stat(p); err == nil {
+			total += uint64(max(info.Size(), 0))
+		}
+	}
+	addPath(req.PrimaryGGUF)
+	for _, e := range req.ExtraGGUFs {
+		addPath(e)
+	}
+	addPath(req.MMProj)
+	// Add 10% headroom for headers/sections.
+	return total + total/10
 }

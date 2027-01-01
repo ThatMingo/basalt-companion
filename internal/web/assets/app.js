@@ -1,4 +1,4 @@
-// Core API, auth, split-probe refresh, SSE helper, and confirmation dialog.
+// Core LAN API, live polling, native EventSource SSE, hardware strip, and native <dialog> prompts.
 window.BC = (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '')
@@ -21,33 +21,17 @@ window.BC = (() => {
     hardware: null,
     configData: null,
     releasesData: null,
+    companionData: null,
     loadedOnly: false,
-    logAbort: null,
+    liveEnabled: true,
+    pollTimer: null,
+    logSource: null,
     logLines: [],
     logFilter: 'all',
-    jobAbort: null,
+    logSearch: '',
+    jobSource: null,
     activeJobId: null,
   };
-
-  function setSignedIn(ok) {
-    $('login-view').hidden = ok;
-    $('app-main').hidden = !ok;
-    $('primary-nav').hidden = !ok;
-    $('nav-sep').hidden = !ok;
-    $('top-tools').hidden = !ok;
-    if (!ok) {
-      state.overview = null;
-      state.hardware = null;
-      stopLogStream();
-      stopJobStream();
-      $('confirm-dialog').close();
-      $('login-form').reset();
-      $('login-password').type = 'password';
-      $('toggle-pw').setAttribute('aria-pressed', 'false');
-      $('toggle-pw').textContent = 'Show';
-      $('login-password').focus();
-    }
-  }
 
   function showNotice(msg, isErr = false) {
     const el = $('notice');
@@ -63,9 +47,9 @@ window.BC = (() => {
   }
 
   async function api(path, opts = {}) {
-    const headers = { 'X-Companion': '1', ...(opts.headers || {}) };
+    const headers = { ...(opts.headers || {}) };
     let body = opts.body;
-    if (body && !(body instanceof URLSearchParams) && typeof body === 'object') {
+    if (body && typeof body === 'object') {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(body);
     }
@@ -75,11 +59,6 @@ window.BC = (() => {
       body,
       signal: opts.signal,
     });
-    if (resp.status === 401 && path !== 'login') {
-      if (state.overview) $('login-error').textContent = 'Session expired. Sign in again.';
-      setSignedIn(false);
-      throw new Error('Sign in required');
-    }
     if (resp.status === 204) return null;
     const text = await resp.text();
     let parsed = null;
@@ -94,50 +73,16 @@ window.BC = (() => {
     return parsed;
   }
 
-  // Fetch-based SSE reader so X-Companion: 1 header works on every streaming route.
-  async function streamSSE(path, onData, signal) {
-    const resp = await fetch('/api/' + path, {
-      headers: { 'X-Companion': '1', 'Accept': 'text/event-stream' },
-      signal,
-    });
-    if (resp.status === 401) {
-      setSignedIn(false);
-      return;
-    }
-    if (!resp.ok || !resp.body) {
-      throw new Error(`Stream failed (HTTP ${resp.status})`);
-    }
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const frames = buf.split('\n\n');
-      buf = frames.pop() || '';
-      for (const frame of frames) {
-        for (const line of frame.split('\n')) {
-          if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim();
-            if (!raw) continue;
-            try { onData(JSON.parse(raw)); } catch { /* ignore */ }
-          }
-        }
-      }
-    }
-  }
-
-  // Native <dialog> confirmation flow (resets returnValue cleanly on close).
-  function confirmPreview(preview) {
+  // Native <dialog> confirmation with optional extra checkbox (e.g. "Also delete conversation cache").
+  function confirmAction({ title, details, paths = [], warnings = [], okLabel = 'Confirm', danger = false, extraCheck = null }) {
     return new Promise((resolve) => {
       const dlg = $('confirm-dialog');
-      $('confirm-title').textContent = preview.title || 'Confirm action';
-      $('confirm-details').textContent = preview.details || '';
+      $('confirm-title').textContent = title || 'Confirm';
+      $('confirm-details').textContent = details || '';
 
       const warnList = $('confirm-warnings');
-      if (preview.warnings && preview.warnings.length) {
-        warnList.innerHTML = preview.warnings.map((w) => `<li>${esc(w)}</li>`).join('');
+      if (warnings.length) {
+        warnList.innerHTML = warnings.map((w) => `<li>${esc(w)}</li>`).join('');
         warnList.hidden = false;
       } else {
         warnList.hidden = true;
@@ -145,62 +90,82 @@ window.BC = (() => {
       }
 
       const pathsWrap = $('confirm-paths-wrap');
-      if (preview.paths && preview.paths.length) {
-        $('confirm-paths').textContent = preview.paths.join('\n');
+      if (paths.length) {
+        $('confirm-paths').textContent = paths.join('\n');
         pathsWrap.hidden = false;
       } else {
         pathsWrap.hidden = true;
         $('confirm-paths').textContent = '';
       }
 
+      const extraWrap = $('confirm-extra-wrap');
+      const extraBox = $('confirm-extra-check');
+      if (extraCheck) {
+        $('confirm-extra-label').textContent = extraCheck.label;
+        extraBox.checked = !!extraCheck.defaultChecked;
+        extraWrap.hidden = false;
+      } else {
+        extraWrap.hidden = true;
+        extraBox.checked = false;
+      }
+
+      const okBtn = $('confirm-ok');
+      okBtn.textContent = okLabel;
+      okBtn.className = danger ? 'btn danger' : 'btn primary';
+
       dlg.returnValue = '';
       const onClose = () => {
-        const val = dlg.returnValue;
+        const confirmed = dlg.returnValue === 'confirm';
+        const checked = extraBox.checked;
         dlg.returnValue = '';
         dlg.removeEventListener('close', onClose);
-        resolve(val === 'confirm');
+        resolve(confirmed ? { ok: true, extraChecked: checked } : null);
       };
       dlg.addEventListener('close', onClose);
       dlg.showModal();
     });
   }
 
-  async function executePreview(preview) {
-    const ok = await confirmPreview(preview);
-    if (!ok) return null;
-    return api('confirm', { method: 'POST', body: { token: preview.token } });
+  function scheduleNextPoll() {
+    clearTimeout(state.pollTimer);
+    if (!state.liveEnabled || document.visibilityState !== 'visible') return;
+    const h = state.overview?.basalt?.health;
+    const loading = !!h?.loading;
+    const activeJobs = (state.overview?.jobs || []).some((j) => j.status === 'running');
+    const delay = loading ? 2000 : activeJobs ? 4000 : 10000;
+    state.pollTimer = setTimeout(async () => {
+      if (document.visibilityState !== 'visible' || !state.liveEnabled) return;
+      await refreshOverview(true);
+      if (!loading) await refreshHardware();
+      scheduleNextPoll();
+    }, delay);
   }
 
-  // Split refresh: fast overview renders immediately; slower hardware/NVMe probe runs independently in parallel!
   async function refreshAll() {
     $('btn-refresh').disabled = true;
-    const fastPromise = refreshOverview();
-    const slowPromise = refreshHardware();
-    try {
-      await fastPromise;
-    } finally {
-      $('btn-refresh').disabled = false;
-    }
-    await slowPromise;
+    const fast = refreshOverview(false);
+    const slow = refreshHardware();
+    try { await fast; } finally { $('btn-refresh').disabled = false; }
+    await slow;
+    scheduleNextPoll();
   }
 
-  async function refreshOverview() {
+  async function refreshOverview(silent = false) {
     try {
       const ov = await api('overview');
       state.overview = ov;
-      setSignedIn(true);
+      if (ov.companion) state.companionData = ov.companion;
       renderHeaderAndStrip();
       window.BCViews?.renderAll();
       $('stamp').textContent = 'Updated ' + clock();
-      if (ov.warnings && ov.warnings.length) {
+      if (!silent) {
+        if (ov.warnings && ov.warnings.length) showNotice(ov.warnings.join('\n'), false);
+        else showNotice('');
+      } else if (ov.warnings && ov.warnings.length && $('notice').hidden) {
         showNotice(ov.warnings.join('\n'), false);
-      } else {
-        showNotice('');
       }
     } catch (err) {
-      if (err.message !== 'Sign in required') {
-        showNotice('Overview refresh failed: ' + err.message, true);
-      }
+      if (!silent) showNotice('Overview refresh failed: ' + err.message, true);
     }
   }
 
@@ -210,9 +175,12 @@ window.BC = (() => {
       state.hardware = hw;
       renderHardwareStrip();
       window.BCViews?.renderCacheBreakdown();
-    } catch {
-      // Hardware failures stay non-fatal so overview remains responsive.
-    }
+    } catch { /* non-fatal */ }
+  }
+
+  function formatHostForURL(host) {
+    if (host.includes(':') && !host.startsWith('[')) return `[${host}]`;
+    return host;
   }
 
   function renderHeaderAndStrip() {
@@ -220,7 +188,7 @@ window.BC = (() => {
     if (!ov) return;
 
     const verEl = $('top-ver');
-    const tag = ov.install?.current_tag || ov.install?.engine_version || '';
+    const tag = ov.install?.current_tag || ov.basalt?.status?.engine || ov.install?.engine_version || '';
     if (tag) {
       verEl.textContent = tag;
       verEl.title = ov.install?.engine_version || tag;
@@ -229,7 +197,7 @@ window.BC = (() => {
       verEl.hidden = true;
     }
 
-    // Quick link to Basalt-Ada's own UI when no-ui is not enabled
+    // Basalt-Ada built-in UI link
     const link = $('console-link');
     const c = ov.console || {};
     if (c.no_ui) {
@@ -240,27 +208,72 @@ window.BC = (() => {
       if (!targetHost || targetHost === '0.0.0.0' || targetHost === '::' || targetHost === '127.0.0.1') {
         targetHost = window.location.hostname || '127.0.0.1';
       }
-      link.href = `http://${targetHost}:${targetPort}/`;
+      link.href = `http://${formatHostForURL(targetHost)}:${targetPort}/`;
       link.hidden = false;
     }
 
     // Engine strip cell
     const eng = ov.engine || {};
     const h = ov.basalt?.health;
+    const st = ov.basalt?.status;
     const active = eng.active === 'active';
     const pill = $('strip-engine-state');
-    pill.textContent = active ? (h?.loading ? `Loading ${h.percent ?? ''}%` : 'Running') : (eng.active || 'Unknown');
+    pill.textContent = active
+      ? (h?.loading ? `Loading${h.percent != null ? ' ' + Math.round(h.percent) + '%' : '…'}` : 'Running')
+      : (eng.active || 'Unknown');
     pill.className = 'pill ' + (active ? (h?.loading ? 'warn' : 'ok') : (eng.active === 'failed' ? 'err' : ''));
 
     const detail = [];
-    if (eng.adapter) detail.push(eng.adapter);
-    if (h?.model && h?.loaded) detail.push(h.model);
+    if (st?.model && st?.loaded) detail.push(st.model);
+    else if (h?.model && h?.loaded) detail.push(h.model);
     else if (h && !h.loaded && !h.loading) detail.push('Unloaded');
+    else if (eng.unit) detail.push(eng.unit);
     $('strip-engine-detail').textContent = detail.join(' · ') || '—';
+
+    // Last-request performance snippet from /v1/status.last_timings
+    const perfEl = $('strip-engine-perf');
+    const t = st?.last_timings;
+    if (t && t.predicted_per_second > 0) {
+      const parts = [`${t.predicted_per_second.toFixed(1)} t/s gen`];
+      if (t.prompt_per_second > 0) parts.push(`${Math.round(t.prompt_per_second)} t/s pp`);
+      if (t.draft_n > 0) parts.push(`draft ${Math.round((t.draft_n_accepted / t.draft_n) * 100)}%`);
+      perfEl.textContent = parts.join(' · ');
+      perfEl.hidden = false;
+    } else {
+      perfEl.hidden = true;
+    }
+
+    // Live model load progress bar
+    const loadWrap = $('strip-load-wrap');
+    if (h?.loading) {
+      const pct = h.percent != null ? Math.max(2, Math.min(100, h.percent)) : 20;
+      $('strip-load-bar').style.width = pct + '%';
+      $('strip-load-text').textContent = h.message || (h.percent != null ? `${Math.round(h.percent)}% loaded` : 'Loading weights…');
+      loadWrap.hidden = false;
+    } else {
+      loadWrap.hidden = true;
+    }
 
     $('btn-eng-start').disabled = active;
     $('btn-eng-restart').disabled = !active;
     $('btn-eng-stop').disabled = !active;
+
+    // Fast GPU/RAM paint from /v1/status.machine if hardware probe hasn't landed yet
+    if (!state.hardware && st?.machine) {
+      const m = st.machine;
+      if (m.gpu) {
+        $('strip-gpu-name').textContent = m.gpu.name.replace(/^NVIDIA GeForce /, '');
+        $('strip-gpu-meta').textContent = `${Math.round(m.gpu.temp_c)}°C · ${Math.round(m.gpu.util_pct)}% · ${Math.round(m.gpu.power_w)}W`;
+        $('strip-vram-text').textContent = `${(m.gpu.used_mib / 1024).toFixed(1)} / ${(m.gpu.total_mib / 1024).toFixed(1)} GiB VRAM`;
+        $('strip-vram-bar').style.width = (m.gpu.total_mib > 0 ? Math.min(100, (m.gpu.used_mib / m.gpu.total_mib) * 100) : 0) + '%';
+      }
+      if (m.ram && m.ram.total_gib > 0) {
+        const pct = Math.min(100, (m.ram.used_gib / m.ram.total_gib) * 100);
+        $('strip-ram-text').textContent = `${m.ram.used_gib.toFixed(1)} / ${m.ram.total_gib.toFixed(1)} GiB`;
+        $('strip-ram-pct').textContent = `${Math.round(pct)}%`;
+        $('strip-ram-bar').style.width = pct + '%';
+      }
+    }
 
     renderJobsTray(ov.jobs || []);
   }
@@ -269,20 +282,28 @@ window.BC = (() => {
     const hw = state.hardware;
     if (!hw) return;
 
-    if (hw.gpus && hw.gpus.length) {
+    const gpuBody = $('strip-gpu-body');
+    if (hw.gpus && hw.gpus.length === 1) {
       const g = hw.gpus[0];
-      const extra = hw.gpus.length > 1 ? ` (+${hw.gpus.length - 1})` : '';
-      $('strip-gpu-name').textContent = g.name.replace(/^NVIDIA GeForce /, '') + extra;
       $('strip-gpu-meta').textContent = `${Math.round(g.temp_c)}°C · ${Math.round(g.util_pct)}% · ${Math.round(g.power_w)}W`;
-      const usedG = (g.mem_used_mib / 1024).toFixed(1);
-      const totG = (g.mem_total_mib / 1024).toFixed(1);
-      $('strip-vram-text').textContent = `${usedG} / ${totG} GiB VRAM`;
-      $('strip-vram-bar').style.width = (g.mem_total_mib > 0 ? Math.min(100, (g.mem_used_mib / g.mem_total_mib) * 100) : 0) + '%';
+      const pct = g.mem_total_mib > 0 ? Math.min(100, (g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+      gpuBody.innerHTML = `
+        <div class="strip-val">${esc(g.name.replace(/^NVIDIA GeForce /, ''))}</div>
+        <div class="bar-wrap"><div class="bar"><div class="bar-fill accent" style="width:${pct}%"></div></div>
+        <span class="mono-meta">${(g.mem_used_mib / 1024).toFixed(1)} / ${(g.mem_total_mib / 1024).toFixed(1)} GiB VRAM</span></div>`;
+    } else if (hw.gpus && hw.gpus.length > 1) {
+      $('strip-gpu-meta').textContent = `${hw.gpus.length} GPUs`;
+      gpuBody.innerHTML = hw.gpus.map((g) => {
+        const pct = g.mem_total_mib > 0 ? Math.min(100, (g.mem_used_mib / g.mem_total_mib) * 100) : 0;
+        return `<div class="gpu-mini">
+          <div class="strip-head"><span class="mono-meta">GPU ${g.index} · ${esc(g.name.replace(/^NVIDIA GeForce /, ''))}</span>
+          <span class="mono-meta">${Math.round(g.temp_c)}°C · ${(g.mem_used_mib / 1024).toFixed(1)}/${(g.mem_total_mib / 1024).toFixed(1)}G</span></div>
+          <div class="bar"><div class="bar-fill accent" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join('');
     } else {
-      $('strip-gpu-name').textContent = 'Unavailable';
       $('strip-gpu-meta').textContent = hw.gpu_error ? 'nvidia-smi unavailable' : '—';
-      $('strip-vram-text').textContent = '—';
-      $('strip-vram-bar').style.width = '0%';
+      gpuBody.innerHTML = '<div class="strip-val">Unavailable</div>';
     }
 
     if (hw.ram && hw.ram.total_kib > 0) {
@@ -303,10 +324,6 @@ window.BC = (() => {
       $('strip-disk-free').textContent = `${fmtBytes(hw.disk.available_bytes)} free`;
       $('strip-disk-bar').style.width = pct + '%';
       $('strip-cache-text').textContent = `${fmtBytes(hw.cache_total_bytes || 0)} NVMe cache`;
-    } else {
-      $('strip-disk-text').textContent = 'Unavailable';
-      $('strip-disk-free').textContent = '—';
-      $('strip-cache-text').textContent = '—';
     }
   }
 
@@ -321,10 +338,19 @@ window.BC = (() => {
     $('jobs-count').textContent = running ? `${running} running · ${jobs.length} total` : `${jobs.length} recent`;
     $('jobs-list').innerHTML = jobs.slice(0, 8).map((j) => {
       const cls = j.status === 'done' ? 'ok' : j.status === 'running' ? 'accent' : j.status === 'cancelled' ? 'warn' : 'err';
+      let addBtn = '';
+      if (j.status === 'done' && j.result) {
+        const outPath = j.result.out_path || (Array.isArray(j.result.paths) && j.result.paths.find((p) => p.endsWith('.basalt')));
+        const localPack = outPath ? (state.overview?.packs || []).find((p) => p.path === outPath) : null;
+        if (localPack && !localPack.configured) {
+          addBtn = `<button type="button" class="btn xs" data-job-add-cfg="${esc(outPath)}">Add to Config</button>`;
+        }
+      }
       return `<div class="job-row">
         <div><strong>${esc(j.title)}</strong> <span class="mono-meta">${esc(j.kind)} · ${esc(j.id)}</span></div>
         <div class="btn-row">
           <span class="pill ${cls}">${esc(j.status)}</span>
+          ${addBtn}
           <button type="button" class="btn q xs" data-job-watch="${esc(j.id)}">Logs</button>
           ${j.status === 'running' ? `<button type="button" class="btn danger xs" data-job-cancel="${esc(j.id)}">Cancel</button>` : ''}
         </div>
@@ -333,21 +359,23 @@ window.BC = (() => {
   }
 
   function stopJobStream() {
-    if (state.jobAbort) { state.jobAbort.abort(); state.jobAbort = null; }
+    if (state.jobSource) { state.jobSource.close(); state.jobSource = null; }
     state.activeJobId = null;
   }
 
-  async function watchJob(id) {
+  function watchJob(id) {
     stopJobStream();
     state.activeJobId = id;
-    const ac = new AbortController();
-    state.jobAbort = ac;
     $('job-stream-wrap').hidden = false;
     $('job-log').textContent = '';
     $('job-stream-title').textContent = `Job ${id} · streaming…`;
     $('btn-job-cancel').hidden = false;
-    try {
-      await streamSSE(`jobs/${encodeURIComponent(id)}/events`, (ev) => {
+
+    const es = new EventSource(`/api/jobs/${encodeURIComponent(id)}/events`);
+    state.jobSource = es;
+    es.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
         if (ev.type === 'line' && ev.line) {
           const box = $('job-log');
           box.textContent += ev.line + '\n';
@@ -356,43 +384,53 @@ window.BC = (() => {
           const s = ev.snapshot;
           $('job-stream-title').textContent = `${s.title} · ${s.status}`;
           $('btn-job-cancel').hidden = s.status !== 'running';
-          if (s.status !== 'running') refreshOverview();
+          if (s.status !== 'running') {
+            es.close();
+            state.jobSource = null;
+            refreshOverview(false);
+            refreshHardware();
+          }
         }
-      }, ac.signal);
-    } catch (err) {
-      if (err.name !== 'AbortError') {
-        $('job-log').textContent += `[stream ended: ${err.message}]\n`;
+      } catch { /* ignore */ }
+    };
+    es.onerror = () => {
+      if (state.jobSource === es) {
+        es.close();
+        state.jobSource = null;
       }
-    }
+    };
   }
 
   function stopLogStream() {
-    if (state.logAbort) { state.logAbort.abort(); state.logAbort = null; }
+    if (state.logSource) { state.logSource.close(); state.logSource = null; }
     const btn = $('btn-log-toggle');
     if (btn) btn.textContent = 'Connect';
   }
 
   function renderLogLines() {
     const box = $('engine-log');
-    const filtered = state.logFilter === 'warn'
-      ? state.logLines.filter((l) => /warn|error|fail|crit|traceback|exception/i.test(l))
-      : state.logLines;
-    box.textContent = filtered.join('\n');
+    let lines = state.logLines;
+    if (state.logFilter === 'warn') {
+      lines = lines.filter((l) => /warn|error|fail|crit|traceback|exception/i.test(l));
+    }
+    if (state.logSearch) {
+      const q = state.logSearch.toLowerCase();
+      lines = lines.filter((l) => l.toLowerCase().includes(q));
+    }
+    box.textContent = lines.join('\n');
     box.scrollTop = box.scrollHeight;
   }
 
-  async function toggleLogStream() {
-    if (state.logAbort) {
-      stopLogStream();
-      return;
-    }
-    const ac = new AbortController();
-    state.logAbort = ac;
+  function connectLogStream() {
+    if (state.logSource) return;
     state.logLines = [];
     $('btn-log-toggle').textContent = 'Disconnect';
-    $('engine-log').textContent = 'Connecting to engine logs…\n';
-    try {
-      await streamSSE('logs/stream?tail=150', (ev) => {
+    $('engine-log').textContent = 'Connecting to journalctl…\n';
+    const es = new EventSource('/api/logs/stream?tail=150');
+    state.logSource = es;
+    es.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
         if (ev.line) {
           state.logLines.push(ev.line);
           if (state.logLines.length > 1500) state.logLines.shift();
@@ -401,18 +439,15 @@ window.BC = (() => {
           state.logLines.push('[error] ' + ev.error);
           renderLogLines();
         }
-      }, ac.signal);
-    } catch (err) {
-      if (err.name !== 'AbortError') {
-        state.logLines.push('[disconnected: ' + err.message + ']');
+      } catch { /* ignore */ }
+    };
+    es.onerror = () => {
+      if (state.logSource === es) {
+        stopLogStream();
+        state.logLines.push('[stream closed]');
         renderLogLines();
       }
-    } finally {
-      if (state.logAbort === ac) {
-        state.logAbort = null;
-        $('btn-log-toggle').textContent = 'Connect';
-      }
-    }
+    };
   }
 
   function switchView(name) {
@@ -425,41 +460,29 @@ window.BC = (() => {
       v.hidden = v.id !== 'view-' + name;
     });
     if (name === 'config') window.BCViews?.loadConfig();
-    if (name === 'engine') window.BCViews?.loadReleases();
+    if (name === 'engine') {
+      window.BCViews?.loadReleases();
+      connectLogStream();
+    } else {
+      stopLogStream();
+    }
   }
 
   // Event wiring
-  $('toggle-pw').addEventListener('click', () => {
-    const inp = $('login-password');
-    const showing = inp.type === 'text';
-    inp.type = showing ? 'password' : 'text';
-    $('toggle-pw').setAttribute('aria-pressed', String(!showing));
-    $('toggle-pw').textContent = showing ? 'Show' : 'Hide';
+  $('btn-refresh').addEventListener('click', () => refreshAll());
+  $('btn-live').addEventListener('click', () => {
+    state.liveEnabled = !state.liveEnabled;
+    $('btn-live').setAttribute('aria-pressed', String(state.liveEnabled));
+    if (state.liveEnabled) scheduleNextPoll();
+    else clearTimeout(state.pollTimer);
   });
-
-  $('login-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('login-error').textContent = '';
-    $('login-submit').disabled = true;
-    try {
-      const fd = new FormData(e.target);
-      await api('login', { method: 'POST', body: new URLSearchParams(fd) });
-      e.target.reset();
-      setSignedIn(true);
-      await refreshAll();
-    } catch (err) {
-      $('login-error').textContent = err.message;
-    } finally {
-      $('login-submit').disabled = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.liveEnabled) {
+      refreshOverview(true).then(scheduleNextPoll);
+    } else {
+      clearTimeout(state.pollTimer);
     }
   });
-
-  $('btn-logout').addEventListener('click', async () => {
-    try { await api('logout', { method: 'POST' }); } catch { /* ignore */ }
-    setSignedIn(false);
-  });
-
-  $('btn-refresh').addEventListener('click', () => refreshAll());
 
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
@@ -468,15 +491,27 @@ window.BC = (() => {
   document.querySelectorAll('[data-engine-op]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const action = btn.dataset.engineOp;
+      if (action === 'stop' || action === 'restart') {
+        const res = await confirmAction({
+          title: action === 'stop' ? 'Stop Basalt-Ada?' : 'Restart Basalt-Ada?',
+          details: action === 'stop'
+            ? 'Stops basalt.service and unloads active models.'
+            : 'Restarts basalt.service; active requests will be interrupted.',
+          okLabel: action === 'stop' ? 'Stop' : 'Restart',
+          danger: action === 'stop',
+        });
+        if (!res) return;
+      }
+      btn.disabled = true;
       try {
-        const res = await api('engine/action', { method: 'POST', body: { action } });
-        if (res && res.token) {
-          const done = await executePreview(res);
-          if (!done) return;
-        }
-        await refreshOverview();
+        await api('engine/action', { method: 'POST', body: { action } });
+        showNotice(`Basalt-Ada ${action} succeeded.`, false);
+        await refreshOverview(true);
+        scheduleNextPoll();
       } catch (err) {
         showNotice(err.message, true);
+      } finally {
+        btn.disabled = false;
       }
     });
   });
@@ -484,11 +519,16 @@ window.BC = (() => {
   $('jobs-list').addEventListener('click', async (e) => {
     const watch = e.target.closest('[data-job-watch]');
     if (watch) { watchJob(watch.dataset.jobWatch); return; }
+    const addCfg = e.target.closest('[data-job-add-cfg]');
+    if (addCfg) {
+      window.BCViews?.addModelToConfig(addCfg.dataset.jobAddCfg);
+      return;
+    }
     const cancel = e.target.closest('[data-job-cancel]');
     if (cancel) {
       try {
         await api(`jobs/${encodeURIComponent(cancel.dataset.jobCancel)}/cancel`, { method: 'POST' });
-        await refreshOverview();
+        await refreshOverview(true);
       } catch (err) { showNotice(err.message, true); }
     }
   });
@@ -497,7 +537,7 @@ window.BC = (() => {
     if (!state.activeJobId) return;
     try {
       await api(`jobs/${encodeURIComponent(state.activeJobId)}/cancel`, { method: 'POST' });
-      await refreshOverview();
+      await refreshOverview(true);
     } catch (err) { showNotice(err.message, true); }
   });
   $('btn-job-close').addEventListener('click', () => {
@@ -505,8 +545,12 @@ window.BC = (() => {
     $('job-stream-wrap').hidden = true;
   });
 
-  $('btn-log-toggle').addEventListener('click', () => toggleLogStream());
+  $('btn-log-toggle').addEventListener('click', () => {
+    if (state.logSource) stopLogStream();
+    else connectLogStream();
+  });
   $('btn-log-clear').addEventListener('click', () => { state.logLines = []; renderLogLines(); });
+  $('log-search').addEventListener('input', (e) => { state.logSearch = e.target.value.trim(); renderLogLines(); });
   $('log-filter-all').addEventListener('click', () => {
     state.logFilter = 'all';
     $('log-filter-all').setAttribute('aria-pressed', 'true');
@@ -520,8 +564,8 @@ window.BC = (() => {
     renderLogLines();
   });
 
-  // Boot check
-  refreshAll().catch(() => setSignedIn(false));
+  // Boot immediately
+  refreshAll();
 
-  return { $, esc, fmtBytes, fmtTokens, state, api, showNotice, executePreview, refreshAll, refreshOverview, refreshHardware, watchJob };
+  return { $, esc, fmtBytes, fmtTokens, state, api, showNotice, confirmAction, refreshAll, refreshOverview, refreshHardware, watchJob, scheduleNextPoll };
 })();

@@ -33,26 +33,15 @@ const (
 	RepoPath            = "KurrynDev13/Basalt-Ada"
 	CacheTTL            = 15 * time.Minute
 	MaxArchiveBytes     = 512 << 20
-	MaxExtractFileBytes = 512 << 20
 )
 
 var (
 	validTagRe             = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$`)
-	dirTagRe               = regexp.MustCompile(`^basalt-(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-linux-x64$`)
+	dirTagRe               = regexp.MustCompile(`^basalt-(?:ada-)?(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)-linux-x64$`)
 	sha256HexRe            = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	ErrDeleteActiveVersion = errors.New("cannot delete the active current Basalt-Ada version")
 )
 
-// DeletePlan describes the exact paths and size to reclaim when deleting an old installed version.
-type DeletePlan struct {
-	Tag         string   `json:"tag"`
-	DirPath     string   `json:"dir_path"`
-	ArchivePath string   `json:"archive_path,omitempty"`
-	Paths       []string `json:"paths"`
-	TotalBytes  uint64   `json:"total_bytes"`
-}
-
-// ReleaseInfo summarizes a Basalt-Ada GitHub release with a Linux x64 archive.
 type ReleaseInfo struct {
 	Tag         string    `json:"tag"`
 	Name        string    `json:"name"`
@@ -62,18 +51,16 @@ type ReleaseInfo struct {
 	AssetURL    string    `json:"asset_url"`
 	AssetSize   int64     `json:"asset_size"`
 	AssetSHA256 string    `json:"asset_sha256,omitempty"`
-	ManifestURL string    `json:"manifest_url,omitempty"`
 }
 
-// InstalledVersion represents one unpacked Basalt-Ada version on disk.
 type InstalledVersion struct {
 	Tag     string    `json:"tag"`
 	Path    string    `json:"path"`
 	Active  bool      `json:"active"`
+	Bytes   uint64    `json:"bytes,omitempty"`
 	ModTime time.Time `json:"mod_time"`
 }
 
-// LocalState describes the local Basalt-Ada installation and cached GitHub releases.
 type LocalState struct {
 	InstallRoot   string             `json:"install_root"`
 	CurrentLink   string             `json:"current_link"`
@@ -85,7 +72,6 @@ type LocalState struct {
 	CheckedAt     *time.Time         `json:"checked_at,omitempty"`
 }
 
-// Manager handles release discovery, verification, installation, atomic symlink flipping, and rollback.
 type Manager struct {
 	InstallRoot  string
 	ConfigPath   string
@@ -93,12 +79,14 @@ type Manager struct {
 	DownloadBase string
 	UVBin        string // optional override for tests
 
-	mu        sync.Mutex
-	cached    []ReleaseInfo
-	checkedAt time.Time
+	mu           sync.Mutex
+	cached       []ReleaseInfo
+	checkedAt    time.Time
+	verCachePath string
+	verCacheTime time.Time
+	verCacheVal  string
 }
 
-// NewManager constructs a release Manager for installRoot.
 func NewManager(installRoot, configPath string) *Manager {
 	return &Manager{
 		InstallRoot:  filepath.Clean(installRoot),
@@ -122,16 +110,54 @@ func (m *Manager) downloadBase() string {
 	return DefaultDownloadBase
 }
 
-// CurrentBinary returns `<install-root>/current/bin/basalt` if present.
+// CurrentBinary returns `<install-root>/current/bin/basalt`, falling back to flat `<install-root>/bin/basalt`.
 func (m *Manager) CurrentBinary() string {
 	if m.InstallRoot == "" {
 		return ""
 	}
-	cand := filepath.Join(m.InstallRoot, "current", "bin", "basalt")
-	if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-		return cand
+	for _, cand := range []string{
+		filepath.Join(m.InstallRoot, "current", "bin", "basalt"),
+		filepath.Join(m.InstallRoot, "bin", "basalt"),
+	} {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
 	}
 	return ""
+}
+
+// cachedEngineVersion avoids shelling out `bin/basalt --version` on every refresh.
+func (m *Manager) cachedEngineVersion(bin string) string {
+	realBin, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		realBin = bin
+	}
+	info, err := os.Stat(realBin)
+	if err != nil {
+		return ""
+	}
+
+	m.mu.Lock()
+	if m.verCachePath == realBin && m.verCacheTime.Equal(info.ModTime()) && m.verCacheVal != "" {
+		val := m.verCacheVal
+		m.mu.Unlock()
+		return val
+	}
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	cancel()
+	if err != nil {
+		return ""
+	}
+	val := strings.TrimSpace(string(out))
+	m.mu.Lock()
+	m.verCachePath = realBin
+	m.verCacheTime = info.ModTime()
+	m.verCacheVal = val
+	m.mu.Unlock()
+	return val
 }
 
 // InspectLocal reads the local installation state without hitting GitHub.
@@ -140,27 +166,18 @@ func (m *Manager) InspectLocal() LocalState {
 		InstallRoot: m.InstallRoot,
 		CurrentLink: filepath.Join(m.InstallRoot, "current"),
 	}
-
 	if target, err := filepath.EvalSymlinks(st.CurrentLink); err == nil {
 		st.CurrentTarget = target
 		st.CurrentTag = extractTagFromDir(filepath.Base(target))
-	} else if raw, err := os.Readlink(st.CurrentLink); err == nil {
-		if !filepath.IsAbs(raw) {
-			raw = filepath.Clean(filepath.Join(m.InstallRoot, raw))
-		}
-		st.CurrentTarget = raw
-		st.CurrentTag = extractTagFromDir(filepath.Base(raw))
+	} else if _, err := os.Stat(filepath.Join(m.InstallRoot, "bin", "basalt")); err == nil {
+		// Flat install directly in InstallRoot
+		st.CurrentTarget = m.InstallRoot
+		st.CurrentTag = "local"
 	}
 
 	if bin := m.CurrentBinary(); bin != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		out, err := exec.CommandContext(ctx, bin, "--version").Output()
-		cancel()
-		if err == nil {
-			st.EngineVersion = strings.TrimSpace(string(out))
-		}
+		st.EngineVersion = m.cachedEngineVersion(bin)
 	}
-
 	st.Installed = m.listInstalled(st.CurrentTarget)
 
 	m.mu.Lock()
@@ -177,52 +194,38 @@ func (m *Manager) listInstalled(currentTarget string) []InstalledVersion {
 	if m.InstallRoot == "" {
 		return nil
 	}
-	seen := make(map[string]bool)
-	var out []InstalledVersion
-
-	scanDir := func(dir string, nested bool) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-				continue
-			}
-			full := filepath.Join(dir, e.Name())
-			if _, err := os.Stat(filepath.Join(full, "bin", "basalt")); err != nil {
-				continue
-			}
-			tag := extractTagFromDir(e.Name())
-			if tag == "" && nested && validTagRe.MatchString(e.Name()) {
-				tag = e.Name()
-			}
-			if tag == "" || seen[full] {
-				continue
-			}
-			seen[full] = true
-			var mod time.Time
-			if info, err := e.Info(); err == nil {
-				mod = info.ModTime()
-			}
-			realFull, err := filepath.EvalSymlinks(full)
-			if err != nil {
-				realFull = full
-			}
-			out = append(out, InstalledVersion{
-				Tag:     tag,
-				Path:    full,
-				Active:  currentTarget != "" && realFull == currentTarget,
-				ModTime: mod,
-			})
-		}
+	entries, err := os.ReadDir(m.InstallRoot)
+	if err != nil {
+		return nil
 	}
-
-	// Primary flat layout: <install-root>/basalt-v*-linux-x64/
-	scanDir(m.InstallRoot, false)
-	// Also support optional <install-root>/versions/<tag>/ layout
-	scanDir(filepath.Join(m.InstallRoot, "versions"), true)
-
+	var out []InstalledVersion
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		tag := extractTagFromDir(e.Name())
+		if tag == "" {
+			continue
+		}
+		full := filepath.Join(m.InstallRoot, e.Name())
+		if _, err := os.Stat(filepath.Join(full, "bin", "basalt")); err != nil {
+			continue
+		}
+		var mod time.Time
+		if info, err := e.Info(); err == nil {
+			mod = info.ModTime()
+		}
+		realFull, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			realFull = full
+		}
+		out = append(out, InstalledVersion{
+			Tag:     tag,
+			Path:    full,
+			Active:  currentTarget != "" && realFull == currentTarget,
+			ModTime: mod,
+		})
+	}
 	slices.SortFunc(out, func(a, b InstalledVersion) int {
 		if a.ModTime.Equal(b.ModTime) {
 			return strings.Compare(b.Tag, a.Tag)
@@ -258,8 +261,7 @@ func (m *Manager) CheckReleases(ctx context.Context) ([]ReleaseInfo, error) {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "basalt-companion")
 
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach GitHub releases: %w", err)
 	}
@@ -290,36 +292,27 @@ func (m *Manager) CheckReleases(ctx context.Context) ([]ReleaseInfo, error) {
 		if r.Draft || !validTagRe.MatchString(r.TagName) {
 			continue
 		}
-		wantAsset := fmt.Sprintf("basalt-%s-linux-x64.tar.gz", r.TagName)
-		expectedPrefix := m.downloadBase() + "/" + RepoPath + "/releases/download/" + r.TagName + "/"
-
-		var info ReleaseInfo
-		found := false
 		for _, a := range r.Assets {
-			if a.Name == wantAsset && strings.HasPrefix(a.BrowserDownloadURL, expectedPrefix) {
-				info = ReleaseInfo{
-					Tag:         r.TagName,
-					Name:        r.Name,
-					PublishedAt: r.PublishedAt,
-					HTMLURL:     r.HTMLURL,
-					AssetName:   a.Name,
-					AssetURL:    a.BrowserDownloadURL,
-					AssetSize:   a.Size,
-				}
-				if strings.HasPrefix(a.Digest, "sha256:") {
-					d := strings.TrimPrefix(a.Digest, "sha256:")
-					if sha256HexRe.MatchString(d) {
-						info.AssetSHA256 = d
-					}
-				}
-				found = true
+			if !strings.HasSuffix(a.Name, "-linux-x64.tar.gz") || !strings.HasPrefix(a.Name, "basalt-") {
+				continue
 			}
-			if a.Name == "release.json" && strings.HasPrefix(a.BrowserDownloadURL, expectedPrefix) {
-				info.ManifestURL = a.BrowserDownloadURL
+			info := ReleaseInfo{
+				Tag:         r.TagName,
+				Name:        r.Name,
+				PublishedAt: r.PublishedAt,
+				HTMLURL:     r.HTMLURL,
+				AssetName:   a.Name,
+				AssetURL:    a.BrowserDownloadURL,
+				AssetSize:   a.Size,
 			}
-		}
-		if found {
+			if strings.HasPrefix(a.Digest, "sha256:") {
+				d := strings.TrimPrefix(a.Digest, "sha256:")
+				if sha256HexRe.MatchString(d) {
+					info.AssetSHA256 = d
+				}
+			}
 			out = append(out, info)
+			break
 		}
 	}
 
@@ -330,7 +323,8 @@ func (m *Manager) CheckReleases(ctx context.Context) ([]ReleaseInfo, error) {
 	return out, nil
 }
 
-// Install downloads, verifies, unpacks, runs `uv sync --locked` + `bin/basalt doctor`, and atomically flips `current`.
+// Install downloads, verifies, unpacks, runs `uv sync --locked` + `bin/basalt doctor`,
+// and atomically flips `current`. Cleans up completely on any failure.
 func (m *Manager) Install(ctx context.Context, tag string, logf func(string, ...any)) (string, error) {
 	if !validTagRe.MatchString(tag) {
 		return "", fmt.Errorf("invalid release tag: %q", tag)
@@ -338,13 +332,10 @@ func (m *Manager) Install(ctx context.Context, tag string, logf func(string, ...
 	if m.InstallRoot == "" {
 		return "", errors.New("install root is not configured")
 	}
-
-	// Find release in cache or fetch fresh
 	rel, err := m.findRelease(ctx, tag)
 	if err != nil {
 		return "", err
 	}
-
 	uvBin := m.UVBin
 	if uvBin == "" {
 		uvBin, err = studio.ResolveUV()
@@ -369,26 +360,15 @@ func (m *Manager) Install(ctx context.Context, tag string, logf func(string, ...
 		return "", err
 	}
 	logf("Downloaded archive SHA-256: %s", gotSHA)
-
-	// Verify against release.json manifest if present, and against GitHub asset SHA-256 digest if present.
-	if rel.ManifestURL != "" {
-		if wantSHA, err := fetchManifestSHA(ctx, rel.ManifestURL, rel.AssetName); err == nil && wantSHA != "" {
-			if gotSHA != wantSHA {
-				return "", fmt.Errorf("archive SHA-256 mismatch vs release.json: got %s want %s", gotSHA, wantSHA)
-			}
-			logf("Verified SHA-256 against release.json")
-		}
-	}
 	if rel.AssetSHA256 != "" {
 		if gotSHA != rel.AssetSHA256 {
-			return "", fmt.Errorf("archive SHA-256 mismatch vs GitHub digest: got %s want %s", gotSHA, rel.AssetSHA256)
+			return "", fmt.Errorf("SHA-256 mismatch: got %s want %s", gotSHA, rel.AssetSHA256)
 		}
-		logf("Verified SHA-256 against GitHub release digest")
+		logf("Verified SHA-256 against GitHub digest")
 	}
 
-	extractDir := filepath.Join(stagingDir, "extract")
-	logf("Unpacking archive safely…")
-	unpackedRoot, err := safeUntarGz(archivePath, extractDir)
+	logf("Unpacking archive…")
+	unpackedRoot, err := untarGz(archivePath, filepath.Join(stagingDir, "extract"))
 	if err != nil {
 		return "", fmt.Errorf("failed to unpack archive: %w", err)
 	}
@@ -396,44 +376,51 @@ func (m *Manager) Install(ctx context.Context, tag string, logf func(string, ...
 		return "", errors.New("unpacked archive is missing bin/basalt")
 	}
 
-	// Move into final directory <install-root>/basalt-<tag>-linux-x64
+	// Stage into finalDir (keeping any existing same-tag copy inside stagingDir so we can restore on failure and never leak .prev-* dirs).
 	finalDir := filepath.Join(m.InstallRoot, fmt.Sprintf("basalt-%s-linux-x64", tag))
+	savedPrev := ""
 	if _, err := os.Stat(finalDir); err == nil {
-		// Preserve any previous copy of the same tag before replacing
-		backupDir := finalDir + ".prev-" + strings.ToLower(rand.Text()[:6])
-		if err := os.Rename(finalDir, backupDir); err != nil {
+		savedPrev = filepath.Join(stagingDir, "previous-copy")
+		if err := os.Rename(finalDir, savedPrev); err != nil {
 			return "", fmt.Errorf("cannot move existing %s aside: %w", finalDir, err)
 		}
-		logf("Moved previous %s to %s", filepath.Base(finalDir), filepath.Base(backupDir))
 	}
+	restoreOnErr := func() {
+		_ = os.RemoveAll(finalDir)
+		if savedPrev != "" {
+			_ = os.Rename(savedPrev, finalDir)
+		}
+	}
+
 	if err := os.Rename(unpackedRoot, finalDir); err != nil {
+		restoreOnErr()
 		return "", fmt.Errorf("failed to place unpacked release at %s: %w", finalDir, err)
 	}
 
-	// Run uv sync --locked inside finalDir
 	logf("Running %s sync --locked in %s…", uvBin, finalDir)
 	uvCmd := exec.Command(uvBin, "sync", "--locked")
 	uvCmd.Dir = finalDir
 	if err := jobs.StreamCommand(ctx, uvCmd, logf); err != nil {
-		return "", fmt.Errorf("uv sync --locked failed: %w", err)
+		restoreOnErr()
+		return "", fmt.Errorf("uv sync --locked failed (cleaned up): %w", err)
 	}
 
-	// Run bin/basalt doctor --json --config <config> as hard gate before flipping `current`
 	candidateBin := filepath.Join(finalDir, "bin", "basalt")
 	logf("Running %s doctor preflight gate…", candidateBin)
 	if err := runDoctorGate(ctx, candidateBin, m.ConfigPath, logf); err != nil {
-		return "", fmt.Errorf("new release failed basalt doctor gate (current symlink unchanged): %w", err)
+		restoreOnErr()
+		return "", fmt.Errorf("new release failed basalt doctor gate (cleaned up, current unchanged): %w", err)
 	}
 
-	// Atomically flip `current` symlink
 	if err := FlipCurrentSymlink(m.InstallRoot, finalDir); err != nil {
+		restoreOnErr()
 		return "", fmt.Errorf("failed to update current symlink: %w", err)
 	}
-	logf("Atomically switched current -> %s", finalDir)
+	logf("Switched current -> %s", finalDir)
 	return finalDir, nil
 }
 
-// Rollback verifies an already-installed version with basalt doctor and atomically flips `current`.
+// Rollback verifies an already-installed version with basalt doctor and flips `current`.
 func (m *Manager) Rollback(ctx context.Context, tag string) (string, error) {
 	if !validTagRe.MatchString(tag) {
 		return "", fmt.Errorf("invalid release tag: %q", tag)
@@ -449,8 +436,7 @@ func (m *Manager) Rollback(ctx context.Context, tag string) (string, error) {
 	if target == "" {
 		return "", fmt.Errorf("installed version %s not found under %s", tag, m.InstallRoot)
 	}
-	candidateBin := filepath.Join(target, "bin", "basalt")
-	if err := runDoctorGate(ctx, candidateBin, m.ConfigPath, func(string, ...any) {}); err != nil {
+	if err := runDoctorGate(ctx, filepath.Join(target, "bin", "basalt"), m.ConfigPath, func(string, ...any) {}); err != nil {
 		return "", fmt.Errorf("rollback target %s failed basalt doctor: %w", tag, err)
 	}
 	if err := FlipCurrentSymlink(m.InstallRoot, target); err != nil {
@@ -459,21 +445,15 @@ func (m *Manager) Rollback(ctx context.Context, tag string) (string, error) {
 	return target, nil
 }
 
-// PlanDelete validates that tag refers to a non-active installed version strictly inside InstallRoot
-// and returns the exact directory (plus any matching leftover .tar.gz archive) and total bytes to reclaim.
-func (m *Manager) PlanDelete(tag string) (DeletePlan, error) {
+// DeleteVersion removes a non-active installed version (and any matching leftover .tar.gz).
+func (m *Manager) DeleteVersion(tag string) ([]string, error) {
 	if !validTagRe.MatchString(tag) {
-		return DeletePlan{}, fmt.Errorf("invalid release tag: %q", tag)
+		return nil, fmt.Errorf("invalid release tag: %q", tag)
 	}
-	if m.InstallRoot == "" {
-		return DeletePlan{}, errors.New("install root is not configured")
-	}
-
 	realRoot, err := filepath.EvalSymlinks(m.InstallRoot)
 	if err != nil {
-		return DeletePlan{}, fmt.Errorf("cannot resolve install root: %w", err)
+		return nil, err
 	}
-
 	st := m.InspectLocal()
 	var match *InstalledVersion
 	for i := range st.Installed {
@@ -483,95 +463,39 @@ func (m *Manager) PlanDelete(tag string) (DeletePlan, error) {
 		}
 	}
 	if match == nil {
-		return DeletePlan{}, fmt.Errorf("installed version %s not found under %s", tag, m.InstallRoot)
+		return nil, fmt.Errorf("installed version %s not found", tag)
 	}
-	if match.Active || (st.CurrentTag != "" && st.CurrentTag == tag) {
-		return DeletePlan{}, ErrDeleteActiveVersion
+	if match.Active || st.CurrentTag == tag {
+		return nil, ErrDeleteActiveVersion
 	}
-
-	dirPath := filepath.Clean(match.Path)
-	linfo, err := os.Lstat(dirPath)
+	realDir, err := filepath.EvalSymlinks(match.Path)
 	if err != nil {
-		return DeletePlan{}, err
+		return nil, err
 	}
-	if !linfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
-		return DeletePlan{}, errors.New("refusing to delete non-directory or symlinked version entry")
-	}
-	realDir, err := filepath.EvalSymlinks(dirPath)
-	if err != nil {
-		return DeletePlan{}, err
-	}
-	if !isStrictSubpath(realRoot, realDir) {
-		return DeletePlan{}, errors.New("version directory escapes install root")
+	rel, err := filepath.Rel(realRoot, realDir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil, errors.New("version directory escapes install root")
 	}
 	if st.CurrentTarget != "" && realDir == st.CurrentTarget {
-		return DeletePlan{}, ErrDeleteActiveVersion
+		return nil, ErrDeleteActiveVersion
 	}
 
-	plan := DeletePlan{
-		Tag:        tag,
-		DirPath:    dirPath,
-		Paths:      []string{dirPath},
-		TotalBytes: walkSize(dirPath),
+	if err := os.RemoveAll(match.Path); err != nil {
+		return nil, err
 	}
+	deleted := []string{match.Path}
 
-	// Include any matching leftover basalt-<tag>-linux-x64.tar.gz directly inside InstallRoot.
-	archiveCand := filepath.Join(m.InstallRoot, fmt.Sprintf("basalt-%s-linux-x64.tar.gz", tag))
-	if ainfo, err := os.Lstat(archiveCand); err == nil && ainfo.Mode().IsRegular() {
-		if realArch, err := filepath.EvalSymlinks(archiveCand); err == nil && isStrictSubpath(realRoot, realArch) {
-			plan.ArchivePath = archiveCand
-			plan.Paths = append(plan.Paths, archiveCand)
-			plan.TotalBytes += uint64(max(ainfo.Size(), 0))
+	// Clean any matching leftover tarball directly inside InstallRoot.
+	tarCand := filepath.Join(m.InstallRoot, fmt.Sprintf("basalt-%s-linux-x64.tar.gz", tag))
+	if info, err := os.Lstat(tarCand); err == nil && info.Mode().IsRegular() {
+		if err := os.Remove(tarCand); err == nil {
+			deleted = append(deleted, tarCand)
 		}
 	}
-
-	return plan, nil
+	return deleted, nil
 }
 
-// DeleteVersion re-verifies the delete plan (ensuring the version did not become active or change)
-// and removes the exact previewed directory and optional archive.
-func (m *Manager) DeleteVersion(tag string, expected DeletePlan) error {
-	current, err := m.PlanDelete(tag)
-	if err != nil {
-		return err
-	}
-	if current.DirPath != expected.DirPath || current.ArchivePath != expected.ArchivePath {
-		return errors.New("version files changed since preview; preview again before deleting")
-	}
-	if err := os.RemoveAll(current.DirPath); err != nil {
-		return fmt.Errorf("failed to remove %s: %w", current.DirPath, err)
-	}
-	if current.ArchivePath != "" {
-		if err := os.Remove(current.ArchivePath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("removed version directory, but failed to remove archive %s: %w", current.ArchivePath, err)
-		}
-	}
-	return nil
-}
-
-func isStrictSubpath(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return true
-}
-
-func walkSize(root string) uint64 {
-	var total uint64
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if info, e := d.Info(); e == nil {
-			total += uint64(max(info.Size(), 0))
-		}
-		return nil
-	})
-	return total
-}
-
-// FlipCurrentSymlink atomically replaces <installRoot>/current via a sibling temp symlink + os.Rename.
+// FlipCurrentSymlink atomically replaces <installRoot>/current via sibling temp symlink + rename.
 func FlipCurrentSymlink(installRoot, targetDir string) error {
 	cleanTarget, err := filepath.Abs(targetDir)
 	if err != nil {
@@ -615,8 +539,7 @@ func downloadAndHash(ctx context.Context, urlStr, dstPath string, limit int64) (
 		return "", err
 	}
 	req.Header.Set("User-Agent", "basalt-companion")
-	client := &http.Client{Timeout: 15 * time.Minute}
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Minute}).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
 	}
@@ -624,7 +547,6 @@ func downloadAndHash(ctx context.Context, urlStr, dstPath string, limit int64) (
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
-
 	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", err
@@ -645,45 +567,12 @@ func downloadAndHash(ctx context.Context, urlStr, dstPath string, limit int64) (
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func fetchManifestSHA(ctx context.Context, manifestURL, assetName string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return "", err
-	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var man struct {
-		Schema int `json:"schema"`
-		Assets []struct {
-			Name   string `json:"name"`
-			SHA256 string `json:"sha256"`
-		} `json:"assets"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&man); err != nil || man.Schema != 1 {
-		return "", errors.New("unrecognized release.json")
-	}
-	for _, a := range man.Assets {
-		if a.Name == assetName && sha256HexRe.MatchString(a.SHA256) {
-			return a.SHA256, nil
-		}
-	}
-	return "", errors.New("asset not listed in release.json")
-}
-
-func safeUntarGz(archivePath, extractDir string) (string, error) {
+func untarGz(archivePath, extractDir string) (string, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return "", err
@@ -695,8 +584,8 @@ func safeUntarGz(archivePath, extractDir string) (string, error) {
 	}
 	cleanBase := filepath.Clean(extractDir)
 	tr := tar.NewReader(gz)
-
 	topDirs := make(map[string]bool)
+
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -709,18 +598,13 @@ func safeUntarGz(archivePath, extractDir string) (string, error) {
 		if name == "." || name == "" {
 			continue
 		}
-		if filepath.IsAbs(name) || strings.HasPrefix(name, "..") || strings.Contains(name, string(filepath.Separator)+".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("unsafe archive entry path: %q", hdr.Name)
-		}
-		parts := strings.Split(name, string(filepath.Separator))
-		if len(parts) > 0 && parts[0] != "" {
-			topDirs[parts[0]] = true
-		}
-
 		target := filepath.Join(cleanBase, name)
 		rel, err := filepath.Rel(cleanBase, target)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return "", fmt.Errorf("archive entry escapes destination: %q", hdr.Name)
+		if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(name) {
+			return "", fmt.Errorf("unsafe archive entry: %q", hdr.Name)
+		}
+		if parts := strings.Split(name, string(filepath.Separator)); len(parts) > 0 && parts[0] != "" {
+			topDirs[parts[0]] = true
 		}
 
 		switch hdr.Typeflag {
@@ -729,13 +613,10 @@ func safeUntarGz(archivePath, extractDir string) (string, error) {
 				return "", err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if hdr.Size < 0 || hdr.Size > MaxExtractFileBytes {
-				return "", fmt.Errorf("oversized archive entry: %q", hdr.Name)
-			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return "", err
 			}
-			mode := os.FileMode(0o644)
+			mode := fs.FileMode(0o644)
 			if hdr.Mode&0o111 != 0 {
 				mode = 0o755
 			}
@@ -752,11 +633,11 @@ func safeUntarGz(archivePath, extractDir string) (string, error) {
 			}
 		case tar.TypeSymlink:
 			if filepath.IsAbs(hdr.Linkname) {
-				return "", fmt.Errorf("absolute symlink refused in archive: %q", hdr.Name)
+				return "", fmt.Errorf("absolute symlink refused: %q", hdr.Name)
 			}
 			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), hdr.Linkname))
 			if r, err := filepath.Rel(cleanBase, resolved); err != nil || strings.HasPrefix(r, "..") {
-				return "", fmt.Errorf("escaping symlink refused in archive: %q -> %q", hdr.Name, hdr.Linkname)
+				return "", fmt.Errorf("escaping symlink refused: %q -> %q", hdr.Name, hdr.Linkname)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return "", err
@@ -764,8 +645,6 @@ func safeUntarGz(archivePath, extractDir string) (string, error) {
 			if err := os.Symlink(hdr.Linkname, target); err != nil {
 				return "", err
 			}
-		default:
-			// Skip PAX headers and unsupported special file types safely.
 		}
 	}
 
@@ -789,14 +668,12 @@ func runDoctorGate(ctx context.Context, basaltBin, configPath string, logf func(
 	}
 	dctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(dctx, basaltBin, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := exec.CommandContext(dctx, basaltBin, args...).CombinedOutput()
 	var report struct {
 		OK     bool                 `json:"ok"`
 		Checks []config.DoctorCheck `json:"checks"`
 	}
-	idx := strings.IndexByte(string(out), '{')
-	if idx >= 0 && json.Unmarshal(out[idx:], &report) == nil && len(report.Checks) > 0 {
+	if idx := strings.IndexByte(string(out), '{'); idx >= 0 && json.Unmarshal(out[idx:], &report) == nil && len(report.Checks) > 0 {
 		var fails []string
 		for _, c := range report.Checks {
 			logf("doctor [%s] %s: %s", c.Status, c.ID, c.Message)

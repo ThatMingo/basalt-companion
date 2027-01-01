@@ -24,8 +24,7 @@ const (
 	maxMetaSize = 16 << 20
 )
 
-// Section describes one section entry from a BASALTMF header.
-type Section struct {
+type section struct {
 	Name   string
 	Offset uint64
 	Size   uint64
@@ -35,27 +34,20 @@ type Section struct {
 
 // Pack summarizes one local .basalt model pack (single-file or multi-part).
 type Pack struct {
-	ID         string    `json:"id"`          // stable identifier (primary filename without .basalt)
-	Path       string    `json:"path"`        // absolute path to primary file (or -01.basalt)
-	Parts      []string  `json:"parts"`       // all part file paths in order
-	PartCount  int       `json:"part_count"`  // total parts
-	TotalBytes int64     `json:"total_bytes"` // sum of all part file sizes
+	ID         string    `json:"id"`
+	Path       string    `json:"path"`
+	Parts      []string  `json:"parts"`
+	PartCount  int       `json:"part_count"`
+	TotalBytes int64     `json:"total_bytes"`
 	ModTime    time.Time `json:"mod_time"`
 	Name       string    `json:"name"`
 	Arch       string    `json:"arch,omitempty"`
 	Version    uint32    `json:"version"`
-	CacheHash  string    `json:"cache_hash,omitempty"` // 16-hex prefix of meta section SHA-256
+	CacheHash  string    `json:"cache_hash,omitempty"`
 	HasVision  bool      `json:"has_vision"`
 	Drafter    string    `json:"drafter,omitempty"`
 	Valid      bool      `json:"valid"`
 	Error      string    `json:"error,omitempty"`
-}
-
-// FileStamp captures size & mtime for safe pre-delete verification.
-type FileStamp struct {
-	Path  string `json:"path"`
-	Size  int64  `json:"size"`
-	MTime int64  `json:"mtime_ns"`
 }
 
 // Inspect reads only the 64 KiB header and meta JSON of a .basalt file (never triggers a model load).
@@ -114,7 +106,8 @@ func Inspect(path string) (Pack, error) {
 		return p, errors.New(p.Error)
 	}
 
-	// Expand multi-part paths if version 3 and extraParts > 0
+	// Expand multi-part paths if version 3 and extraParts > 0.
+	var missingParts []string
 	if extraParts > 0 && strings.HasSuffix(abs, "-01.basalt") {
 		prefix := strings.TrimSuffix(abs, "-01.basalt")
 		p.PartCount = int(extraParts) + 1
@@ -122,14 +115,16 @@ func Inspect(path string) (Pack, error) {
 		p.TotalBytes = 0
 		for i := 0; i < p.PartCount; i++ {
 			partPath := fmt.Sprintf("%s-%02d.basalt", prefix, i+1)
-			p.Parts = append(p.Parts, partPath)
 			if st, e := os.Stat(partPath); e == nil {
+				p.Parts = append(p.Parts, partPath)
 				p.TotalBytes += st.Size()
+			} else {
+				missingParts = append(missingParts, filepath.Base(partPath))
 			}
 		}
 	}
 
-	var metaSec *Section
+	var metaSec *section
 	secNames := make(map[string]bool, nSections)
 	for i := uint32(0); i < nSections; i++ {
 		off := headerSize + int(i)*entrySize
@@ -137,7 +132,7 @@ func Inspect(path string) (Pack, error) {
 		if idx := bytes.IndexByte(rawName, 0); idx >= 0 {
 			rawName = rawName[:idx]
 		}
-		sec := Section{
+		sec := section{
 			Name:   string(rawName),
 			Offset: binary.LittleEndian.Uint64(hdr[off+64 : off+72]),
 			Size:   binary.LittleEndian.Uint64(hdr[off+72 : off+80]),
@@ -168,8 +163,7 @@ func Inspect(path string) (Pack, error) {
 	if metaSec != nil {
 		p.CacheHash = hex.EncodeToString(metaSec.SHA256[:])[:16]
 		if metaSec.Size > 0 && metaSec.Size <= maxMetaSize {
-			metaBytes, err := readSection(p.Parts, *metaSec)
-			if err == nil {
+			if metaBytes, err := readSection(p.Parts, *metaSec); err == nil {
 				var meta struct {
 					Name   string         `json:"name"`
 					Arch   string         `json:"arch"`
@@ -209,11 +203,16 @@ func Inspect(path string) (Pack, error) {
 		}
 	}
 
+	if len(missingParts) > 0 {
+		p.Valid = false
+		p.Error = "missing part(s): " + strings.Join(missingParts, ", ")
+		return p, nil
+	}
 	p.Valid = true
 	return p, nil
 }
 
-func readSection(parts []string, sec Section) ([]byte, error) {
+func readSection(parts []string, sec section) ([]byte, error) {
 	if int(sec.Part) >= len(parts) {
 		return nil, errors.New("section part out of range")
 	}
@@ -234,7 +233,7 @@ func readSection(parts []string, sec Section) ([]byte, error) {
 
 var partSuffixRe = regexp.MustCompile(`-(\d{2})\.basalt$`)
 
-// Scan collects .basalt packs from directories and explicit paths, deduplicating and grouping multi-part packs.
+// Scan collects .basalt packs from directories and explicit paths, grouping multi-part packs.
 func Scan(dirs []string, extraPaths []string) []Pack {
 	candidates := make(map[string]bool)
 	for _, dir := range dirs {
@@ -249,7 +248,6 @@ func Scan(dirs []string, extraPaths []string) []Pack {
 			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".basalt") {
 				continue
 			}
-			// Skip secondary parts (-02.basalt, -03.basalt, ...) when -01.basalt exists beside them.
 			if m := partSuffixRe.FindStringSubmatch(e.Name()); m != nil && m[1] != "01" {
 				first := filepath.Join(dir, partSuffixRe.ReplaceAllString(e.Name(), "-01.basalt"))
 				if _, err := os.Stat(first); err == nil {
@@ -289,31 +287,7 @@ func Scan(dirs []string, extraPaths []string) []Pack {
 	return out
 }
 
-// CaptureStamps records regular-file metadata for safe pre-delete verification.
-func CaptureStamps(paths []string) ([]FileStamp, error) {
-	stamps := make([]FileStamp, 0, len(paths))
-	for _, p := range paths {
-		clean := filepath.Clean(p)
-		if !filepath.IsAbs(clean) || clean == "/" {
-			return nil, fmt.Errorf("refusing non-absolute path: %s", p)
-		}
-		info, err := os.Lstat(clean)
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("refusing non-regular file: %s", clean)
-		}
-		stamps = append(stamps, FileStamp{
-			Path:  clean,
-			Size:  info.Size(),
-			MTime: info.ModTime().UnixNano(),
-		})
-	}
-	return stamps, nil
-}
-
-// IsUnderRoots checks that path resolves strictly inside at least one allowed root directory.
+// IsUnderRoots checks that path resolves strictly inside at least one allowed directory.
 func IsUnderRoots(path string, roots []string) bool {
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
@@ -338,23 +312,23 @@ func IsUnderRoots(path string, roots []string) bool {
 	return false
 }
 
-// SafeDeleteFiles verifies stamps and allowed roots before removing regular files.
-func SafeDeleteFiles(stamps []FileStamp, allowedRoots []string) error {
-	for _, st := range stamps {
-		if !IsUnderRoots(st.Path, allowedRoots) {
-			return fmt.Errorf("path outside allowed model directories: %s", st.Path)
+// DeleteFiles removes regular .basalt files after verifying each lies under allowedRoots.
+func DeleteFiles(paths []string, allowedRoots []string) error {
+	for _, p := range paths {
+		if !IsUnderRoots(p, allowedRoots) {
+			return fmt.Errorf("path outside allowed model directories: %s", p)
 		}
-		info, err := os.Lstat(st.Path)
+		info, err := os.Lstat(p)
 		if err != nil {
-			return fmt.Errorf("file changed or missing (%s): %w", st.Path, err)
+			return err
 		}
-		if !info.Mode().IsRegular() || info.Size() != st.Size || info.ModTime().UnixNano() != st.MTime {
-			return fmt.Errorf("file changed since preview: %s", st.Path)
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular file: %s", p)
 		}
 	}
-	for _, st := range stamps {
-		if err := os.Remove(st.Path); err != nil {
-			return fmt.Errorf("failed to remove %s: %w", st.Path, err)
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", p, err)
 		}
 	}
 	return nil
@@ -362,8 +336,8 @@ func SafeDeleteFiles(stamps []FileStamp, allowedRoots []string) error {
 
 var hex16Re = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-// SafeDeleteCacheDir removes a single 16-hex directory strictly inside cacheRoot.
-func SafeDeleteCacheDir(cacheRoot, hashKey string) error {
+// DeleteCacheDir removes a single 16-hex directory strictly inside cacheRoot.
+func DeleteCacheDir(cacheRoot, hashKey string) error {
 	if cacheRoot == "" || !hex16Re.MatchString(hashKey) {
 		return errors.New("invalid cache directory key")
 	}

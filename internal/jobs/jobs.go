@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -25,7 +26,7 @@ const (
 	maxHistoryJobs = 25
 )
 
-// Snapshot is the JSON-safe summary of a background job.
+// Snapshot is the JSON summary of a background job.
 type Snapshot struct {
 	ID         string     `json:"id"`
 	Kind       string     `json:"kind"`
@@ -62,7 +63,7 @@ func (j *jobEntry) snapshotLocked() Snapshot {
 }
 
 func (j *jobEntry) appendLog(line string) {
-	line = strings.TrimRight(line, "\r\n")
+	line = strings.TrimSpace(strings.TrimRight(line, "\r\n"))
 	if line == "" {
 		return
 	}
@@ -114,10 +115,9 @@ type Manager struct {
 	mu        sync.Mutex
 	jobs      map[string]*jobEntry
 	order     []string
-	exclusive map[string]string // kind -> active job ID
+	exclusive map[string]string
 }
 
-// NewManager creates a new job Manager.
 func NewManager() *Manager {
 	return &Manager{
 		jobs:      make(map[string]*jobEntry),
@@ -125,8 +125,6 @@ func NewManager() *Manager {
 	}
 }
 
-// Start launches a detached background job. If exclusiveKind is true, only one
-// running job of the same kind may execute at a time.
 func (m *Manager) Start(kind, title string, exclusiveKind bool, fn func(ctx context.Context, logf func(string, ...any)) (any, error)) (Snapshot, error) {
 	m.mu.Lock()
 	if exclusiveKind {
@@ -213,7 +211,6 @@ func (m *Manager) pruneLocked() {
 	m.order = kept
 }
 
-// List returns job snapshots newest-first.
 func (m *Manager) List() []Snapshot {
 	m.mu.Lock()
 	ids := slices.Clone(m.order)
@@ -234,7 +231,6 @@ func (m *Manager) List() []Snapshot {
 	return out
 }
 
-// Get returns a job's snapshot and buffered logs.
 func (m *Manager) Get(id string) (Snapshot, []string, bool) {
 	m.mu.Lock()
 	j := m.jobs[id]
@@ -247,7 +243,6 @@ func (m *Manager) Get(id string) (Snapshot, []string, bool) {
 	return j.snapshotLocked(), slices.Clone(j.logs), true
 }
 
-// Cancel requests cancellation of a running job.
 func (m *Manager) Cancel(id string) error {
 	m.mu.Lock()
 	j := m.jobs[id]
@@ -266,7 +261,6 @@ func (m *Manager) Cancel(id string) error {
 	return nil
 }
 
-// Wait blocks until the job completes (primarily for tests).
 func (m *Manager) Wait(id string) {
 	m.mu.Lock()
 	j := m.jobs[id]
@@ -276,7 +270,6 @@ func (m *Manager) Wait(id string) {
 	}
 }
 
-// Subscribe returns current state, log backlog, a live event channel (closed when the job ends), and an unsubscribe func.
 func (m *Manager) Subscribe(id string) (Snapshot, []string, <-chan Event, func(), bool) {
 	m.mu.Lock()
 	j := m.jobs[id]
@@ -306,8 +299,27 @@ func (m *Manager) Subscribe(id string) (Snapshot, []string, <-chan Event, func()
 	return snap, backlog, ch, unsub, true
 }
 
-// StreamCommand runs cmd in its own process group, streaming stdout and stderr
-// lines to logf, and terminates the entire process group if ctx is cancelled.
+// splitLinesOrCR splits on \n or \r so progress bars (e.g. hf download) stream cleanly.
+func splitLinesOrCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if atEOF && len(data) == 0 {
+		return 0, nil, nil
+	}
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		adv := i + 1
+		if data[i] == '\r' && i+1 < len(data) && data[i+1] == '\n' {
+			adv++
+		}
+		return adv, data[:i], nil
+	}
+	if atEOF {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
+// StreamCommand runs cmd in its own process group, streaming stdout/stderr lines
+// (including carriage-return progress updates, lightly throttled) and killing the
+// entire process group on cancellation.
 func StreamCommand(ctx context.Context, cmd *exec.Cmd, logf func(string, ...any)) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
@@ -343,8 +355,21 @@ func StreamCommand(ctx context.Context, cmd *exec.Cmd, logf func(string, ...any)
 		defer wg.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		sc.Split(splitLinesOrCR)
+		var lastProgress time.Time
 		for sc.Scan() {
-			logf("%s", sc.Text())
+			text := stripANSI(sc.Text())
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			// Throttle rapid progress-bar ticks to at most ~2/sec so logs stay readable.
+			if strings.Contains(text, "%|") || strings.Contains(text, "B/s]") {
+				if time.Since(lastProgress) < 500*time.Millisecond {
+					continue
+				}
+				lastProgress = time.Now()
+			}
+			logf("%s", text)
 		}
 	}
 	wg.Add(2)
@@ -355,4 +380,23 @@ func StreamCommand(ctx context.Context, cmd *exec.Cmd, logf func(string, ...any)
 	err = cmd.Wait()
 	close(done)
 	return err
+}
+
+func stripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			i += 2
+			for i < len(s) && !((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

@@ -1,10 +1,34 @@
-// Feature views: Models Library, Studio (HF + convert.py), Config v2 Editor, Version Manager.
+// Feature views: Models Library, Studio (HF + convert.py), Config v2 Editor, Engine & Self-Update.
 window.BCViews = (() => {
-  const { $, esc, fmtBytes, fmtTokens, state, api, showNotice, executePreview, refreshOverview, refreshHardware, watchJob } = window.BC;
+  const { $, esc, fmtBytes, fmtTokens, state, api, showNotice, confirmAction, refreshOverview, refreshHardware, watchJob, scheduleNextPoll } = window.BC;
 
   let cfgMode = 'form';
   let cfgDoc = null;
   let lastDryRunOK = false;
+  let hfExt = '.basalt';
+
+  function stripJSONC(src) {
+    let out = '';
+    let inStr = false, escaped = false;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (inStr) {
+        out += c;
+        if (escaped) escaped = false;
+        else if (c === '\\') escaped = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; out += c; continue; }
+      if (c === '/' && src[i + 1] === '/') {
+        while (i < src.length && src[i] !== '\n') i++;
+        if (i < src.length) out += '\n';
+        continue;
+      }
+      out += c;
+    }
+    return out;
+  }
 
   function renderAll() {
     renderModels();
@@ -40,6 +64,7 @@ window.BCViews = (() => {
       if (p.has_vision) chips.push(`<span class="chip">vision</span>`);
       if (p.drafter) chips.push(`<span class="chip">${esc(p.drafter)}</span>`);
       if (p.part_count > 1) chips.push(`<span class="chip">${p.part_count} parts</span>`);
+      if (!p.valid) chips.push(`<span class="chip err">${esc(p.error || 'invalid')}</span>`);
       if (!p.configured) chips.push(`<span class="chip warn">not in config</span>`);
 
       let pillCls = '';
@@ -61,10 +86,13 @@ window.BCViews = (() => {
         } else if (stVal === 'unloaded') {
           btns.push(`<button type="button" class="btn xs" data-m-act="load" data-m-id="${esc(modelID)}">Load</button>`);
         }
+      } else if (!p.configured && p.valid) {
+        btns.push(`<button type="button" class="btn xs" data-m-add="${esc(p.path)}">Add to Config</button>`);
       }
       btns.push(`<button type="button" class="btn danger xs" data-m-del="${esc(p.path)}">Delete</button>`);
 
-      const cacheSz = p.cache_hash && cacheByHash[p.cache_hash] ? `<div class="mono-meta">+ ${fmtBytes(cacheByHash[p.cache_hash])} cache</div>` : '';
+      const cacheBytes = p.cache_hash ? cacheByHash[p.cache_hash] : 0;
+      const cacheSz = cacheBytes ? `<div class="mono-meta">+ ${fmtBytes(cacheBytes)} cache</div>` : '';
 
       rows.push(`<tr class="${stVal === 'loaded' ? 'row-live' : ''}">
         <td>
@@ -116,9 +144,25 @@ window.BCViews = (() => {
         </div>
         <div class="btn-row">
           <span class="mono">${fmtBytes(c.bytes)}</span>
-          ${c.deletable ? `<button type="button" class="btn danger xs" data-cache-del="${esc(c.key)}">Clean</button>` : ''}
+          ${c.deletable ? `<button type="button" class="btn danger xs" data-cache-del="${esc(c.key)}" data-cache-path="${esc(c.path)}">Clean</button>` : ''}
         </div>
       </div>`).join('');
+  }
+
+  async function addModelToConfig(path) {
+    try {
+      const res = await api('config/add-model', { method: 'POST', body: { path } });
+      if (res.already_configured) {
+        showNotice('Model is already in basalt_config.json.', false);
+      } else {
+        showNotice(res.service_active
+          ? `Added ${path} to basalt_config.json (backed up to .bak). Restart Basalt-Ada to load it.`
+          : `Added ${path} to basalt_config.json (backed up to .bak).`, false);
+      }
+      await refreshOverview(true);
+    } catch (err) {
+      showNotice(err.message, true);
+    }
   }
 
   $('btn-filter-loaded').addEventListener('click', () => {
@@ -133,57 +177,88 @@ window.BCViews = (() => {
       const res = await api('models/action', { method: 'POST', body: { action: 'trim' } });
       showNotice('Memory trimmed: ' + JSON.stringify(res.result || { ok: true }), false);
       await refreshHardware();
-    } catch (err) {
-      showNotice(err.message, true);
-    } finally {
-      $('btn-trim').disabled = false;
-    }
+    } catch (err) { showNotice(err.message, true); }
+    finally { $('btn-trim').disabled = false; }
   });
 
   $('models-tbody').addEventListener('click', async (e) => {
     const actBtn = e.target.closest('[data-m-act]');
     if (actBtn) {
+      const action = actBtn.dataset.mAct;
+      const model = actBtn.dataset.mId;
       actBtn.disabled = true;
+      // While loading, start fast polling so the load progress bar updates live!
+      let loadPoller = null;
+      if (action === 'load' || action === 'wake') {
+        showNotice(`${action === 'load' ? 'Loading' : 'Waking'} ${model}…`, false);
+        loadPoller = setInterval(() => refreshOverview(true), 2000);
+      }
       try {
-        await api('models/action', { method: 'POST', body: { action: actBtn.dataset.mAct, model: actBtn.dataset.mId } });
-        await refreshOverview();
+        await api('models/action', { method: 'POST', body: { action, model } });
+        await refreshOverview(false);
         refreshHardware();
+        scheduleNextPoll();
       } catch (err) {
         showNotice(err.message, true);
       } finally {
+        if (loadPoller) clearInterval(loadPoller);
         actBtn.disabled = false;
       }
       return;
     }
+    const addBtn = e.target.closest('[data-m-add]');
+    if (addBtn) {
+      addBtn.disabled = true;
+      await addModelToConfig(addBtn.dataset.mAdd);
+      addBtn.disabled = false;
+      return;
+    }
     const delBtn = e.target.closest('[data-m-del]');
     if (delBtn) {
-      try {
-        const preview = await api('models/delete/preview', { method: 'POST', body: { path: delBtn.dataset.mDel, include_cache: false } });
-        const done = await executePreview(preview);
-        if (done) {
-          showNotice(`Deleted ${preview.title}`, false);
-          await refreshOverview();
-          refreshHardware();
-        }
-      } catch (err) {
-        showNotice(err.message, true);
+      const path = delBtn.dataset.mDel;
+      const pack = (state.overview?.packs || []).find((p) => p.path === path);
+      const warnings = [];
+      if (pack?.configured) {
+        warnings.push(`Referenced in basalt_config.json (${(pack.config_aliases || []).join(', ')}). Remove it from Config after deleting.`);
       }
+      const cacheEntry = pack?.cache_hash
+        ? (state.hardware?.cache_breakdown || []).find((c) => c.key === pack.cache_hash)
+        : null;
+      const confirmed = await confirmAction({
+        title: `Delete ${pack?.name || path}?`,
+        details: `Reclaims ${fmtBytes(pack?.total_bytes || 0)} across ${(pack?.parts || [path]).length} file(s). This cannot be undone.`,
+        paths: pack?.parts || [path],
+        warnings,
+        okLabel: 'Delete',
+        danger: true,
+        extraCheck: cacheEntry ? { label: `Also delete NVMe conversation cache (${fmtBytes(cacheEntry.bytes)})`, defaultChecked: true } : null,
+      });
+      if (!confirmed) return;
+      try {
+        await api('models/delete', { method: 'POST', body: { path, include_cache: confirmed.extraChecked } });
+        showNotice(`Deleted ${pack?.name || path}.`, false);
+        await refreshOverview(true);
+        refreshHardware();
+      } catch (err) { showNotice(err.message, true); }
     }
   });
 
   $('cache-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-cache-del]');
     if (!btn) return;
+    const confirmed = await confirmAction({
+      title: `Remove orphaned cache ${btn.dataset.cacheDel}?`,
+      details: 'No local .basalt pack matches this cache folder. Saved conversations inside will be removed permanently.',
+      paths: [btn.dataset.cachePath],
+      okLabel: 'Remove',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
-      const preview = await api('storage/cache/delete/preview', { method: 'POST', body: { hash: btn.dataset.cacheDel } });
-      const done = await executePreview(preview);
-      if (done) {
-        showNotice(`Removed orphaned cache ${btn.dataset.cacheDel}`, false);
-        await refreshHardware();
-      }
-    } catch (err) {
-      showNotice(err.message, true);
-    }
+      await api('storage/cache/delete', { method: 'POST', body: { hash: btn.dataset.cacheDel } });
+      showNotice(`Removed orphaned cache ${btn.dataset.cacheDel}.`, false);
+      await refreshHardware();
+    } catch (err) { showNotice(err.message, true); }
   });
 
   // ==================== DOWNLOAD & PACK STUDIO ====================
@@ -192,9 +267,9 @@ window.BCViews = (() => {
     if (!ov) return;
     const st = ov.studio || {};
     const parts = [];
-    parts.push(st.clone_available ? `clone @ ${st.clone_commit || 'ready'}` : 'clone not fetched');
     if (st.bundled_ready) parts.push('bundled convert.py ready');
-    $('studio-repo-status').textContent = parts.join(' · ');
+    if (st.repo_available) parts.push(`repo @ ${st.repo_commit || 'ready'}`);
+    $('studio-repo-status').textContent = parts.join(' · ') || 'converter not found';
 
     if (!$('conv-scan-dir').value && ov.models_dir) {
       $('conv-scan-dir').value = ov.models_dir;
@@ -208,15 +283,31 @@ window.BCViews = (() => {
       : '<option value="">No local .basalt packs available</option>';
     if (prev && packs.some((p) => p.path === prev)) sel.value = prev;
 
-    if (!st.clone_available && st.bundled_ready && $('conv-source').value === 'clone') {
-      $('conv-source').value = 'bundled';
+    if (!st.bundled_ready && st.repo_available && $('conv-source').value === 'bundled') {
+      $('conv-source').value = 'repo';
     }
   }
+
+  function setHFExt(ext) {
+    hfExt = ext;
+    $('hf-ext-basalt').setAttribute('aria-pressed', String(ext === '.basalt'));
+    $('hf-ext-gguf').setAttribute('aria-pressed', String(ext === '.gguf'));
+    $('hf-manual-file').placeholder = ext === '.gguf' ? 'Model-Q4_K_M.gguf' : 'Model.basalt';
+    $('hf-dest-hint').innerHTML = ext === '.gguf'
+      ? 'Downloads <code>.gguf</code> files into <code>models/ggufs/</code> so you can pack them with <code>convert.py</code>.'
+      : 'Downloads <code>.basalt</code> packs directly into your models folder via <code>uv tool run hf download</code>.';
+    $('hf-files-box').hidden = true;
+    $('hf-files-box').innerHTML = '';
+    $('hf-msg').textContent = '';
+  }
+
+  $('hf-ext-basalt').addEventListener('click', () => setHFExt('.basalt'));
+  $('hf-ext-gguf').addEventListener('click', () => setHFExt('.gguf'));
 
   $('btn-sync-repo').addEventListener('click', async () => {
     try {
       const job = await api('studio/repo/sync', { method: 'POST' });
-      await refreshOverview();
+      await refreshOverview(true);
       watchJob(job.id);
     } catch (err) { showNotice(err.message, true); }
   });
@@ -227,22 +318,19 @@ window.BCViews = (() => {
     $('btn-hf-list').disabled = true;
     $('hf-msg').textContent = 'Listing…';
     try {
-      const res = await api(`studio/hf/files?repo=${encodeURIComponent(repo)}`);
+      const res = await api(`studio/hf/files?repo=${encodeURIComponent(repo)}&ext=${encodeURIComponent(hfExt)}`);
       const box = $('hf-files-box');
       const files = res.files || [];
-      if (!files.length) {
-        box.hidden = false;
-        box.innerHTML = '<div class="dim">No .basalt files found in this repo.</div>';
-      } else {
-        box.hidden = false;
-        box.innerHTML = files.map((f) => `
+      box.hidden = false;
+      box.innerHTML = files.length
+        ? files.map((f) => `
           <label class="check-row">
             <input type="checkbox" name="hf_file" value="${esc(f.path)}" data-size="${f.size}">
             <span class="mono">${esc(f.path)}</span>
             <span class="mono-meta">(${fmtBytes(f.size)})</span>
-          </label>`).join('');
-      }
-      $('hf-msg').textContent = `${files.length} .basalt file(s)`;
+          </label>`).join('')
+        : `<div class="dim">No ${esc(hfExt)} files found in this repo.</div>`;
+      $('hf-msg').textContent = `${files.length} ${hfExt} file(s)`;
     } catch (err) {
       $('hf-msg').textContent = err.message;
     } finally {
@@ -255,21 +343,19 @@ window.BCViews = (() => {
     const repo = $('hf-repo').value.trim();
     const checked = [...document.querySelectorAll('#hf-files-box input[name="hf_file"]:checked')];
     const files = checked.map((c) => c.value);
-    let expectedBytes = checked.reduce((acc, c) => acc + Number(c.dataset.size || 0), 0);
+    const expectedBytes = checked.reduce((acc, c) => acc + Number(c.dataset.size || 0), 0);
     const manual = $('hf-manual-file').value.split(',').map((s) => s.trim()).filter(Boolean);
     for (const m of manual) if (!files.includes(m)) files.push(m);
     if (!files.length) {
-      $('hf-msg').textContent = 'Select or enter at least one .basalt filename.';
+      $('hf-msg').textContent = `Select or enter at least one ${hfExt} filename.`;
       return;
     }
     try {
       const job = await api('studio/hf/download', { method: 'POST', body: { repo, files, expected_bytes: expectedBytes } });
       $('hf-msg').textContent = `Started job ${job.id}`;
-      await refreshOverview();
+      await refreshOverview(true);
       watchJob(job.id);
-    } catch (err) {
-      showNotice(err.message, true);
-    }
+    } catch (err) { showNotice(err.message, true); }
   });
 
   $('conv-sections-mode').addEventListener('change', () => {
@@ -294,9 +380,7 @@ window.BCViews = (() => {
       const ngrams = files.filter((f) => f.kind === 'ngram').map((f) => f.path);
       if (ngrams.length && !$('conv-extra').value) $('conv-extra').value = ngrams.join('\n');
       showNotice(`Found ${files.length} GGUF group(s) in ${res.dir}`, false);
-    } catch (err) {
-      showNotice(err.message, true);
-    }
+    } catch (err) { showNotice(err.message, true); }
   });
 
   function buildConvertPayload() {
@@ -353,11 +437,9 @@ window.BCViews = (() => {
     if (!lastDryRunOK) return;
     try {
       const job = await api('studio/convert/start', { method: 'POST', body: buildConvertPayload() });
-      await refreshOverview();
+      await refreshOverview(true);
       watchJob(job.id);
-    } catch (err) {
-      showNotice(err.message, true);
-    }
+    } catch (err) { showNotice(err.message, true); }
   });
 
   // ==================== VISUAL CONFIG V2 EDITOR ====================
@@ -379,10 +461,7 @@ window.BCViews = (() => {
   function renderLossyBadge(lossy) {
     const badge = $('cfg-lossy-badge');
     const active = (lossy || []).filter((f) => f.level === 'lossy');
-    if (!active.length) {
-      badge.hidden = true;
-      return;
-    }
+    if (!active.length) { badge.hidden = true; return; }
     badge.textContent = 'Lossy speed flags: ' + [...new Set(active.map((f) => f.key))].join(', ');
     badge.title = active.map((f) => `${f.scope}.${f.key}=${f.value}: ${f.summary}`).join('\n');
     badge.hidden = false;
@@ -433,7 +512,7 @@ window.BCViews = (() => {
           <span class="k">MODEL #${idx + 1}${m.base ? ' (ADAPTER)' : ''}</span>
           <button type="button" class="btn danger xs" data-rm-model="${idx}">Remove</button>
         </div>
-        <div class="field-grid">
+        <div class="field-grid-wide">
           <div class="field">
             <label>model (.basalt path)</label>
             <input type="text" data-k="model" list="local-packs-dl" value="${esc(m.model ?? '')}" spellcheck="false">
@@ -449,7 +528,7 @@ window.BCViews = (() => {
           <div class="field"><label>kv</label><input type="text" data-k="kv" value="${esc(m.kv ?? '')}" placeholder="(inherit)" spellcheck="false"></div>
           <div class="field"><label>max-context</label><input type="text" data-k="max-context" value="${esc(m['max-context'] ?? '')}" placeholder="(inherit)"></div>
         </div>
-        <div class="field-grid">
+        <div class="field-grid-wide">
           <div class="field"><label>expert-profile-save</label><input type="text" data-k="expert-profile-save" value="${esc(m['expert-profile-save'] ?? '')}" placeholder="(optional path)" spellcheck="false"></div>
           <div class="field"><label>vision</label><input type="text" data-k="vision" value="${esc(m.vision ?? '')}" placeholder="(inherit)" spellcheck="false"></div>
         </div>
@@ -513,8 +592,7 @@ window.BCViews = (() => {
       const base = existing[i] ? structuredClone(existing[i]) : {};
       card.querySelectorAll('[data-k]').forEach((inp) => {
         const key = inp.dataset.k;
-        const isNum = key === 'max-context';
-        setOrDelete(base, key, inp.value, isNum);
+        setOrDelete(base, key, inp.value, key === 'max-context');
       });
       return base;
     });
@@ -546,7 +624,7 @@ window.BCViews = (() => {
   $('cfg-mode-form').addEventListener('click', () => {
     if (cfgMode === 'form') return;
     try {
-      cfgDoc = JSON.parse($('cfg-raw-text').value);
+      cfgDoc = JSON.parse(stripJSONC($('cfg-raw-text').value));
       populateConfigForm(cfgDoc);
     } catch (err) {
       showNotice('Fix JSON syntax in Raw view before switching to Form view: ' + err.message, true);
@@ -604,7 +682,7 @@ window.BCViews = (() => {
         ? 'Config saved (previous version backed up to .bak). Restart Basalt-Ada to apply changes.'
         : 'Config saved (previous version backed up to .bak).', false);
       await loadConfig();
-      refreshOverview();
+      refreshOverview(true);
     } catch (err) {
       if (err.payload?.preflight) renderPreflight(err.payload.preflight);
       showNotice(err.message, true);
@@ -614,65 +692,82 @@ window.BCViews = (() => {
   });
 
   $('btn-cfg-restore').addEventListener('click', async () => {
+    const confirmed = await confirmAction({
+      title: 'Restore basalt_config.json from .bak?',
+      details: 'Replaces the active config with the last saved backup (current file swaps into .bak).',
+      okLabel: 'Restore',
+    });
+    if (!confirmed) return;
     try {
-      const preview = await api('config/restore/preview', { method: 'POST' });
-      const done = await executePreview(preview);
-      if (done) {
-        showNotice('Restored basalt_config.json from .bak. Restart Basalt-Ada if active.', false);
-        await loadConfig();
-        refreshOverview();
-      }
+      await api('config/restore', { method: 'POST' });
+      showNotice('Restored basalt_config.json from .bak. Restart Basalt-Ada if active.', false);
+      await loadConfig();
+      refreshOverview(true);
     } catch (err) { showNotice(err.message, true); }
   });
 
-  // ==================== VERSION MANAGER ====================
+  // ==================== VERSION MANAGER & COMPANION SELF-UPDATE ====================
   async function loadReleases() {
     try {
-      state.releasesData = await api('releases');
+      const [relData, compData] = await Promise.all([api('releases'), api('companion/update')]);
+      state.releasesData = relData;
+      state.companionData = compData;
       renderReleases();
     } catch (err) { showNotice(err.message, true); }
   }
 
   function renderReleases() {
     const data = state.releasesData || state.overview?.install;
-    if (!data) return;
+    if (data) {
+      $('install-meta').innerHTML = `
+        <div>Root: <code>${esc(data.install_root || '—')}</code></div>
+        <div>Active: <strong>${esc(data.current_tag || '—')}</strong> ${data.engine_version ? `<span class="mono-meta">(${esc(data.engine_version)})</span>` : ''}</div>`;
 
-    $('install-meta').innerHTML = `
-      <div>Root: <code>${esc(data.install_root || '—')}</code></div>
-      <div>Active: <strong>${esc(data.current_tag || '—')}</strong> ${data.engine_version ? `<span class="mono-meta">(${esc(data.engine_version)})</span>` : ''}</div>`;
+      const installed = data.installed || [];
+      $('installed-list').innerHTML = installed.length
+        ? installed.map((v) => `
+            <div class="rel-row">
+              <div>
+                <strong>${esc(v.tag)}</strong>
+                ${v.active ? '<span class="pill ok">current</span>' : ''}
+                <div class="model-path">${esc(v.path)}</div>
+              </div>
+              ${v.active ? '' : `<div class="btn-row">
+                <button type="button" class="btn q xs" data-rel-rollback="${esc(v.tag)}">Rollback</button>
+                <button type="button" class="btn danger xs" data-rel-delete="${esc(v.tag)}" data-rel-path="${esc(v.path)}">Delete</button>
+              </div>`}
+            </div>`).join('')
+        : '<div class="dim">No versioned Basalt-Ada folders found under install root.</div>';
 
-    const installed = data.installed || [];
-    $('installed-list').innerHTML = installed.length
-      ? installed.map((v) => `
-          <div class="rel-row">
-            <div>
-              <strong>${esc(v.tag)}</strong>
-              ${v.active ? '<span class="pill ok">current</span>' : ''}
-              <div class="model-path">${esc(v.path)}</div>
-            </div>
-            ${v.active ? '' : `<div class="btn-row">
-              <button type="button" class="btn q xs" data-rel-rollback="${esc(v.tag)}">Rollback</button>
-              <button type="button" class="btn danger xs" data-rel-delete="${esc(v.tag)}">Delete</button>
-            </div>`}
-          </div>`).join('')
-      : '<div class="dim">No installed Basalt-Ada versions detected under install root.</div>';
-
-    const rels = data.releases || [];
-    if (data.checked_at) {
-      $('releases-note').textContent = `Cached from GitHub at ${new Date(data.checked_at).toLocaleTimeString('en-GB')} (${rels.length} Linux x64 release(s)).`;
+      const rels = data.releases || [];
+      if (data.checked_at) {
+        $('releases-note').textContent = `Cached from GitHub at ${new Date(data.checked_at).toLocaleTimeString('en-GB')} (${rels.length} Linux x64 release(s)).`;
+      }
+      const installedTags = new Set(installed.map((v) => v.tag));
+      $('releases-list').innerHTML = rels.length
+        ? rels.map((r) => `
+            <div class="rel-row">
+              <div>
+                <strong>${esc(r.tag)}</strong>
+                <span class="mono-meta">${fmtBytes(r.asset_size)}</span>
+                ${r.tag === data.current_tag ? '<span class="pill ok">active</span>' : installedTags.has(r.tag) ? '<span class="chip">on disk</span>' : ''}
+              </div>
+              <button type="button" class="btn xs" data-rel-install="${esc(r.tag)}">${installedTags.has(r.tag) ? 'Reinstall & Switch' : 'Install & Switch'}</button>
+            </div>`).join('')
+        : '<div class="dim">Click "Check Basalt-Ada Releases" to query GitHub.</div>';
     }
-    const installedTags = new Set(installed.map((v) => v.tag));
-    $('releases-list').innerHTML = rels.length
-      ? rels.map((r) => `
-          <div class="rel-row">
-            <div>
-              <strong>${esc(r.tag)}</strong>
-              <span class="mono-meta">${fmtBytes(r.asset_size)}</span>
-              ${r.tag === data.current_tag ? '<span class="pill ok">active</span>' : installedTags.has(r.tag) ? '<span class="chip">on disk</span>' : ''}
-            </div>
-            <button type="button" class="btn xs" data-rel-install="${esc(r.tag)}">${installedTags.has(r.tag) ? 'Reinstall & Switch' : 'Install & Switch'}</button>
-          </div>`).join('')
-      : '<div class="dim">Click "Check GitHub Releases" to query KurrynDev13/Basalt-Ada.</div>';
+
+    const comp = state.companionData || state.overview?.companion;
+    if (comp) {
+      let meta = `Installed: ${comp.current_version || 'dev'}`;
+      if (comp.latest) {
+        meta += comp.update_ready
+          ? ` · Update available: ${comp.latest.tag} (${fmtBytes(comp.latest.asset_size)})`
+          : ` · Up to date (${comp.latest.tag})`;
+      }
+      $('companion-ver-meta').textContent = meta;
+      $('btn-apply-companion').hidden = !comp.update_ready;
+    }
   }
 
   $('btn-check-releases').addEventListener('click', async () => {
@@ -680,63 +775,95 @@ window.BCViews = (() => {
     try {
       state.releasesData = await api('releases/check', { method: 'POST' });
       renderReleases();
-    } catch (err) {
-      showNotice(err.message, true);
-    } finally {
-      $('btn-check-releases').disabled = false;
-    }
+    } catch (err) { showNotice(err.message, true); }
+    finally { $('btn-check-releases').disabled = false; }
   });
 
   $('releases-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-rel-install]');
     if (!btn) return;
+    const tag = btn.dataset.relInstall;
+    const restart = $('rel-restart-opt').checked;
+    const confirmed = await confirmAction({
+      title: `Install & switch to Basalt-Ada ${tag}?`,
+      details: `Downloads ${tag}, runs uv sync --locked + basalt doctor, and flips the current symlink.${restart ? ' Active basalt.service will restart.' : ''}`,
+      okLabel: 'Install & Switch',
+    });
+    if (!confirmed) return;
     try {
-      const preview = await api('releases/install/preview', {
-        method: 'POST',
-        body: { tag: btn.dataset.relInstall, restart: $('rel-restart-opt').checked },
-      });
-      const res = await executePreview(preview);
-      if (res?.result?.id) {
-        await refreshOverview();
-        watchJob(res.result.id);
-      }
+      const job = await api('releases/install', { method: 'POST', body: { tag, restart } });
+      await refreshOverview(true);
+      watchJob(job.id);
     } catch (err) { showNotice(err.message, true); }
   });
 
   $('installed-list').addEventListener('click', async (e) => {
     const rb = e.target.closest('[data-rel-rollback]');
     if (rb) {
+      const tag = rb.dataset.relRollback;
+      const restart = $('rel-restart-opt').checked;
+      const confirmed = await confirmAction({
+        title: `Rollback to Basalt-Ada ${tag}?`,
+        details: `Runs basalt doctor on ${tag} and switches current symlink back.${restart ? ' Active basalt.service will restart.' : ''}`,
+        okLabel: 'Rollback',
+      });
+      if (!confirmed) return;
       try {
-        const preview = await api('releases/rollback/preview', {
-          method: 'POST',
-          body: { tag: rb.dataset.relRollback, restart: $('rel-restart-opt').checked },
-        });
-        const res = await executePreview(preview);
-        if (res) {
-          showNotice(`Rolled back current symlink to ${rb.dataset.relRollback}`, false);
-          await loadReleases();
-          await refreshOverview();
-        }
+        await api('releases/rollback', { method: 'POST', body: { tag, restart } });
+        showNotice(`Rolled back current symlink to ${tag}.`, false);
+        await loadReleases();
+        await refreshOverview(true);
       } catch (err) { showNotice(err.message, true); }
       return;
     }
     const del = e.target.closest('[data-rel-delete]');
     if (del) {
+      const tag = del.dataset.relDelete;
+      const confirmed = await confirmAction({
+        title: `Delete Basalt-Ada ${tag}?`,
+        details: 'Permanently removes this non-active version folder (and any matching leftover .tar.gz). Active version is untouched.',
+        paths: [del.dataset.relPath],
+        okLabel: 'Delete',
+        danger: true,
+      });
+      if (!confirmed) return;
       try {
-        const preview = await api('releases/delete/preview', {
-          method: 'POST',
-          body: { tag: del.dataset.relDelete },
-        });
-        const res = await executePreview(preview);
-        if (res) {
-          showNotice(`Deleted Basalt-Ada ${del.dataset.relDelete}`, false);
-          await loadReleases();
-          await refreshOverview();
-          refreshHardware();
-        }
+        await api('releases/delete', { method: 'POST', body: { tag } });
+        showNotice(`Deleted Basalt-Ada ${tag}.`, false);
+        await loadReleases();
+        await refreshOverview(true);
+        refreshHardware();
       } catch (err) { showNotice(err.message, true); }
     }
   });
 
-  return { renderAll, renderCacheBreakdown, loadConfig, loadReleases };
+  $('btn-check-companion').addEventListener('click', async () => {
+    $('btn-check-companion').disabled = true;
+    try {
+      state.companionData = await api('companion/update/check', { method: 'POST' });
+      renderReleases();
+    } catch (err) { showNotice(err.message, true); }
+    finally { $('btn-check-companion').disabled = false; }
+  });
+
+  $('btn-apply-companion').addEventListener('click', async () => {
+    const tag = state.companionData?.latest?.tag || 'latest';
+    const confirmed = await confirmAction({
+      title: `Update Basalt Companion to ${tag}?`,
+      details: 'Downloads the prebuilt binary from GitHub Releases, verifies SHA-256, replaces the binary, and restarts basalt-companion.service.',
+      okLabel: 'Update & Restart',
+    });
+    if (!confirmed) return;
+    $('btn-apply-companion').disabled = true;
+    try {
+      await api('companion/update/apply', { method: 'POST' });
+      showNotice(`Updated to ${tag}. Restarting Basalt Companion — page will reload in 3 seconds…`, false);
+      setTimeout(() => window.location.reload(), 3000);
+    } catch (err) {
+      showNotice(err.message, true);
+      $('btn-apply-companion').disabled = false;
+    }
+  });
+
+  return { renderAll, renderCacheBreakdown, loadConfig, loadReleases, addModelToConfig };
 })();

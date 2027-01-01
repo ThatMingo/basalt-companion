@@ -16,11 +16,11 @@ import (
 
 // LossyFlag describes one active quality- or thinking-truncating flag in basalt_config.json.
 type LossyFlag struct {
-	Scope   string `json:"scope"`   // "engine" or model alias/filename
-	Key     string `json:"key"`     // flag name
-	Value   any    `json:"value"`   // configured value
-	Level   string `json:"level"`   // "lossy" or "note"
-	Summary string `json:"summary"` // concise explanation
+	Scope   string `json:"scope"`
+	Key     string `json:"key"`
+	Value   any    `json:"value"`
+	Level   string `json:"level"` // "lossy" or "note"
+	Summary string `json:"summary"`
 }
 
 // ConfigError is one validation finding from `bin/basalt config check --json`.
@@ -223,8 +223,13 @@ func CustomCacheDirs(doc map[string]any) []string {
 	return dirs
 }
 
-// InferModelsDir picks the most likely models directory from basalt_config.json or installRoot/models.
+// InferModelsDir picks the models directory from basalt_config.json or <installRoot>/models.
+// Avoids accidentally resolving bare relative filenames to the installRoot itself.
 func InferModelsDir(doc map[string]any, configPath, installRoot string) string {
+	cleanRoot := ""
+	if installRoot != "" {
+		cleanRoot = filepath.Clean(installRoot)
+	}
 	if doc != nil {
 		baseDir := filepath.Dir(configPath)
 		if models, ok := doc["models"].([]any); ok {
@@ -234,40 +239,59 @@ func InferModelsDir(doc map[string]any, configPath, installRoot string) string {
 						if !filepath.IsAbs(mp) && baseDir != "" {
 							mp = filepath.Join(baseDir, mp)
 						}
-						return filepath.Dir(filepath.Clean(mp))
+						dir := filepath.Dir(filepath.Clean(mp))
+						if cleanRoot != "" && dir == cleanRoot {
+							// Bare filename beside config; prefer <installRoot>/models if it exists.
+							cand := filepath.Join(cleanRoot, "models")
+							if info, err := os.Stat(cand); err == nil && info.IsDir() {
+								return cand
+							}
+						}
+						return dir
 					}
 				}
 			}
 		}
 	}
-	if installRoot != "" {
-		return filepath.Join(installRoot, "models")
+	if cleanRoot != "" {
+		return filepath.Join(cleanRoot, "models")
 	}
 	return ""
 }
 
+// AddModelEntry appends a .basalt model entry to doc if not already referenced.
+func AddModelEntry(doc map[string]any, configPath, modelPath, alias string) bool {
+	absModel := filepath.Clean(modelPath)
+	refs := ReferencedModels(doc, configPath)
+	if len(refs[absModel]) > 0 {
+		return false
+	}
+	entry := map[string]any{"model": absModel}
+	if strings.TrimSpace(alias) != "" {
+		entry["alias"] = strings.TrimSpace(alias)
+	}
+	models, _ := doc["models"].([]any)
+	doc["models"] = append(models, entry)
+	return true
+}
+
 // DetectLossyFlags inspects engine and model entries for active lossy speed or thinking-cutoff flags.
-// Semantics verified against Basalt-Ada docs/configuration/sampling.md & index.md:
-//   - answer-room: 0 DISABLES thinking cutoff (lossless, NOT flagged). "auto" or N > 0 enables thinking cutoff (flagged).
-//   - relaxed-drafting: true or numeric probability enables approximate draft acceptance (flagged).
-//   - route-tail-skip: true or integer >= 1 skips low-ranked off-GPU experts (flagged).
-//   - route-prior, prompt-replay, short-text-guard: output-changing flags (noted).
+//   - answer-room: 0 disables thinking cutoff (lossless, NOT flagged). "auto" or N > 0 enables cutoff (flagged).
+//   - relaxed-drafting / route-tail-skip: flagged when truthy or > 0.
 func DetectLossyFlags(doc map[string]any) []LossyFlag {
 	var flags []LossyFlag
 	inspect := func(scope string, m map[string]any) {
 		if m == nil {
 			return
 		}
-		if v, exists := m["answer-room"]; exists && v != nil {
-			if isActiveAnswerRoom(v) {
-				flags = append(flags, LossyFlag{
-					Scope:   scope,
-					Key:     "answer-room",
-					Value:   v,
-					Level:   "lossy",
-					Summary: "Reserves output tokens by cutting thinking off early (set 0 to disable cutoff).",
-				})
-			}
+		if v, exists := m["answer-room"]; exists && v != nil && isActiveAnswerRoom(v) {
+			flags = append(flags, LossyFlag{
+				Scope:   scope,
+				Key:     "answer-room",
+				Value:   v,
+				Level:   "lossy",
+				Summary: "Reserves output tokens by cutting thinking off early (set 0 to disable cutoff).",
+			})
 		}
 		if v, exists := m["relaxed-drafting"]; exists && isTruthyOrPositive(v) {
 			flags = append(flags, LossyFlag{
@@ -346,18 +370,14 @@ func isActiveAnswerRoom(v any) bool {
 		if s == "auto" {
 			return true
 		}
-		if n, err := strconv.Atoi(s); err == nil {
-			return n > 0
-		}
-		return false
+		n, err := strconv.Atoi(s)
+		return err == nil && n > 0
 	case json.Number:
 		if n, err := x.Int64(); err == nil {
 			return n > 0
 		}
-		if f, err := x.Float64(); err == nil {
-			return f > 0
-		}
-		return false
+		f, err := x.Float64()
+		return err == nil && f > 0
 	case float64:
 		return x > 0
 	case int:
@@ -374,10 +394,8 @@ func isTruthyOrPositive(v any) bool {
 	case bool:
 		return x
 	case json.Number:
-		if f, err := x.Float64(); err == nil {
-			return f > 0
-		}
-		return false
+		f, err := x.Float64()
+		return err == nil && f > 0
 	case float64:
 		return x > 0
 	case int:
@@ -432,7 +450,6 @@ func ValidateCandidate(ctx context.Context, basaltBin, configPath string, candid
 		OK:         true,
 		LossyFlags: DetectLossyFlags(doc),
 	}
-
 	if basaltBin == "" {
 		return PreflightResult{
 			OK:           false,
@@ -459,11 +476,10 @@ func ValidateCandidate(ctx context.Context, basaltBin, configPath string, candid
 		return res, err
 	}
 
-	// Step 1: `bin/basalt config check <candidate> --json` (fast schema + flag check)
+	// Step 1: `bin/basalt config check <candidate> --json`
 	checkCtx, cancel1 := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel1()
-	checkCmd := exec.CommandContext(checkCtx, basaltBin, "config", "check", tmpPath, "--json")
-	checkOut, checkErr := checkCmd.CombinedOutput()
+	checkOut, checkErr := exec.CommandContext(checkCtx, basaltBin, "config", "check", tmpPath, "--json").CombinedOutput()
 	var checkReport struct {
 		OK     bool          `json:"ok"`
 		Errors []ConfigError `json:"errors"`
@@ -474,7 +490,6 @@ func ValidateCandidate(ctx context.Context, basaltBin, configPath string, candid
 			res.OK = false
 		}
 	} else if checkErr != nil && len(bytes.TrimSpace(checkOut)) > 0 {
-		// Older binaries without `config check` will still be validated by `doctor` below.
 		low := strings.ToLower(string(checkOut))
 		if !strings.Contains(low, "unknown") && !strings.Contains(low, "usage") {
 			res.OK = false
@@ -482,11 +497,10 @@ func ValidateCandidate(ctx context.Context, basaltBin, configPath string, candid
 		}
 	}
 
-	// Step 2: `bin/basalt doctor --json --config <candidate>` (fallback to non-JSON)
+	// Step 2: `bin/basalt doctor --json --config <candidate>`
 	docCtx, cancel2 := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel2()
-	docCmd := exec.CommandContext(docCtx, basaltBin, "doctor", "--json", "--config", tmpPath)
-	docOut, docErr := docCmd.CombinedOutput()
+	docOut, docErr := exec.CommandContext(docCtx, basaltBin, "doctor", "--json", "--config", tmpPath).CombinedOutput()
 	var docReport struct {
 		OK     bool          `json:"ok"`
 		Checks []DoctorCheck `json:"checks"`
@@ -497,45 +511,29 @@ func ValidateCandidate(ctx context.Context, basaltBin, configPath string, candid
 			res.OK = false
 		}
 	} else {
-		// Fallback for binaries without `--json`
 		fbCtx, cancel3 := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel3()
-		fbCmd := exec.CommandContext(fbCtx, basaltBin, "doctor", "--config", tmpPath)
-		fbOut, fbErr := fbCmd.CombinedOutput()
+		fbOut, fbErr := exec.CommandContext(fbCtx, basaltBin, "doctor", "--config", tmpPath).CombinedOutput()
 		res.RawOutput = strings.TrimSpace(string(fbOut))
 		if fbErr != nil {
 			res.OK = false
-			res.DoctorChecks = append(res.DoctorChecks, DoctorCheck{
-				ID:      "doctor",
-				Status:  "fail",
-				Message: res.RawOutput,
-			})
+			res.DoctorChecks = append(res.DoctorChecks, DoctorCheck{ID: "doctor", Status: "fail", Message: res.RawOutput})
 		} else {
-			res.DoctorChecks = append(res.DoctorChecks, DoctorCheck{
-				ID:      "doctor",
-				Status:  "ok",
-				Message: "basalt doctor passed",
-			})
+			res.DoctorChecks = append(res.DoctorChecks, DoctorCheck{ID: "doctor", Status: "ok", Message: "basalt doctor passed"})
 		}
 	}
-
 	return res, nil
 }
 
 func extractJSON(b []byte) []byte {
-	idx := bytes.IndexByte(b, '{')
-	if idx < 0 {
-		return b
+	if idx := bytes.IndexByte(b, '{'); idx >= 0 {
+		return b[idx:]
 	}
-	return b[idx:]
+	return b
 }
 
-// BackupPath returns the .bak path next to configPath.
-func BackupPath(configPath string) string {
-	return configPath + ".bak"
-}
+func BackupPath(configPath string) string { return configPath + ".bak" }
 
-// HasBackup reports whether a .bak file exists for configPath.
 func HasBackup(configPath string) bool {
 	if configPath == "" {
 		return false
@@ -544,10 +542,8 @@ func HasBackup(configPath string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// AtomicWriteFile writes data to a temporary file in the target directory, syncs, chmods, and renames.
 func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".companion-tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".companion-tmp-*")
 	if err != nil {
 		return err
 	}
@@ -569,7 +565,6 @@ func AtomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmpName, path)
 }
 
-// SaveWithBackup copies the existing configPath to .bak atomically, then writes data atomically.
 func SaveWithBackup(configPath string, data []byte) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(configPath); err == nil {

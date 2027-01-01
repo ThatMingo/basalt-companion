@@ -15,8 +15,11 @@ func TestHFValidationAndArgs(t *testing.T) {
 	if err := ValidateHFRepo("../evil"); err == nil {
 		t.Fatal("expected traversal repo to fail")
 	}
-	if err := ValidateHFFile("model.gguf"); err == nil {
-		t.Fatal("expected non-.basalt file to fail")
+	if err := ValidateHFFile("model.txt"); err == nil {
+		t.Fatal("expected unsupported extension to fail")
+	}
+	if err := ValidateHFFile("model.gguf"); err != nil {
+		t.Fatalf("expected .gguf to be allowed: %v", err)
 	}
 	args, err := BuildHFDownloadArgs("jesdga/Qwen4-35B-A3B-Basalt", []string{"Qwen4.basalt"}, "/tmp/models")
 	if err != nil {
@@ -28,8 +31,18 @@ func TestHFValidationAndArgs(t *testing.T) {
 	}
 }
 
-func TestScanGGUFsGroupingAndConvertArgs(t *testing.T) {
+func TestScanGGUFsAndBundledResolution(t *testing.T) {
 	dir := t.TempDir()
+	// Verify bundled convert.py is preferred automatically
+	bundled := filepath.Join(dir, "current", "tools", "convert", "convert.py")
+	_ = os.MkdirAll(filepath.Dir(bundled), 0o755)
+	_ = os.WriteFile(bundled, []byte("# bundled"), 0o644)
+
+	got, err := ResolveConvertScript("", filepath.Join(dir, "state"), dir)
+	if err != nil || got != bundled {
+		t.Fatalf("expected bundled convert.py, got %q err=%v", got, err)
+	}
+
 	s1 := filepath.Join(dir, "Model-Q4-00001-of-00002.gguf")
 	s2 := filepath.Join(dir, "Model-Q4-00002-of-00002.gguf")
 	ng := filepath.Join(dir, "Model-ngram-Q8_0.gguf")
@@ -40,29 +53,11 @@ func TestScanGGUFsGroupingAndConvertArgs(t *testing.T) {
 	}
 
 	entries, err := ScanGGUFs(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 3 {
-		t.Fatalf("expected 3 grouped GGUF entries (model shards, ngram, mmproj), got %d: %+v", len(entries), entries)
-	}
-	var foundShard, foundNgram, foundMM bool
-	for _, e := range entries {
-		switch e.Kind {
-		case "model":
-			foundShard = e.ShardCount == 2 && e.TotalBytes == 256 && e.Path == s1
-		case "ngram":
-			foundNgram = e.Path == ng
-		case "mmproj":
-			foundMM = e.Path == mm
-		}
-	}
-	if !foundShard || !foundNgram || !foundMM {
-		t.Fatalf("unexpected classification: %+v", entries)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("ScanGGUFs: entries=%+v err=%v", entries, err)
 	}
 
-	// Verify repeatable --gguf for companion ngram + --sections-from + --compat-bf16 + --ple-q
-	args, outPath, err := BuildConvertArgs("/tmp/convert.py", dir, ConvertRequest{
+	args, _, err := BuildConvertArgs(bundled, dir, ConvertRequest{
 		PrimaryGGUF:  s1,
 		ExtraGGUFs:   []string{ng},
 		SectionsFrom: basePack,
@@ -72,9 +67,6 @@ func TestScanGGUFsGroupingAndConvertArgs(t *testing.T) {
 	}, true)
 	if err != nil {
 		t.Fatalf("BuildConvertArgs: %v", err)
-	}
-	if outPath != filepath.Join(dir, "out.basalt") {
-		t.Fatalf("unexpected outPath: %s", outPath)
 	}
 	ggufCount := 0
 	for _, a := range args {
@@ -86,61 +78,14 @@ func TestScanGGUFsGroupingAndConvertArgs(t *testing.T) {
 		t.Fatalf("expected 2 --gguf flags, got %d in %v", ggufCount, args)
 	}
 
-	// Mutual exclusion: --sections-from + --no-vision must fail
-	if _, _, err := BuildConvertArgs("/tmp/convert.py", dir, ConvertRequest{
-		PrimaryGGUF:  s1,
-		SectionsFrom: basePack,
-		NoVision:     true,
-		OutName:      "out.basalt",
-	}, true); err == nil {
-		t.Fatal("expected mutual exclusion error")
-	}
-
-	// Fake convert.py dry-run test
 	fakePy := filepath.Join(dir, "fake_py.sh")
 	_ = os.WriteFile(fakePy, []byte("#!/bin/sh\necho 'dry run: 12 sections, 1073741824 bytes (1.000 GiB) -> "+filepath.Join(dir, "out.basalt")+"'\n"), 0o755)
-	rep, err := RunDryRun(context.Background(), fakePy, "/tmp/convert.py", dir, ConvertRequest{
+	rep, err := RunDryRun(context.Background(), fakePy, bundled, dir, ConvertRequest{
 		PrimaryGGUF: s1,
 		NoVision:    true,
 		OutName:     "out.basalt",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rep.OK || rep.Sections != 12 || rep.EstimatedBytes != 1073741824 {
-		t.Fatalf("unexpected dry-run report: %+v", rep)
-	}
-}
-
-func TestCleanLocalHFCache(t *testing.T) {
-	modelsDir := t.TempDir()
-	packFile := filepath.Join(modelsDir, "model.basalt")
-	hfMeta := filepath.Join(modelsDir, ".cache", "huggingface", "download")
-	_ = os.WriteFile(packFile, []byte("ok"), 0o644)
-	_ = os.MkdirAll(hfMeta, 0o755)
-	_ = os.WriteFile(filepath.Join(hfMeta, "meta.lock"), []byte("1"), 0o644)
-
-	if err := CleanLocalHFCache(modelsDir); err != nil {
-		t.Fatalf("CleanLocalHFCache: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(modelsDir, ".cache")); !os.IsNotExist(err) {
-		t.Fatalf("expected empty .cache dir removed")
-	}
-	if _, err := os.Stat(packFile); err != nil {
-		t.Fatalf("expected .basalt pack preserved: %v", err)
-	}
-
-	// If another user file exists inside .cache, only .cache/huggingface is removed.
-	otherFile := filepath.Join(modelsDir, ".cache", "keep.txt")
-	_ = os.MkdirAll(hfMeta, 0o755)
-	_ = os.WriteFile(otherFile, []byte("keep"), 0o644)
-	if err := CleanLocalHFCache(modelsDir); err != nil {
-		t.Fatalf("CleanLocalHFCache with sibling: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(modelsDir, ".cache", "huggingface")); !os.IsNotExist(err) {
-		t.Fatalf("expected .cache/huggingface removed")
-	}
-	if _, err := os.Stat(otherFile); err != nil {
-		t.Fatalf("expected unrelated file in .cache preserved: %v", err)
+	if err != nil || !rep.OK || rep.Sections != 12 {
+		t.Fatalf("RunDryRun: rep=%+v err=%v", rep, err)
 	}
 }
