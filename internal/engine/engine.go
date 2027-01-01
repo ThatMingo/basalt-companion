@@ -100,7 +100,7 @@ func parseUnitExecStart(user bool, unit string, out *DiscoveredUnit) {
 // ParseExecStartLine parses `systemctl show -p ExecStart --value` output to discover paths.
 func ParseExecStartLine(line string, out *DiscoveredUnit) {
 	// Format example:
-	// { path=/home/core/basalt/current/bin/basalt ; argv[]=/home/core/basalt/current/bin/basalt serve --config /home/core/basalt/basalt_config.json --api-key-file /home/core/basalt/api-key ; ... }
+	// { path=/home/basalt/basalt/current/bin/basalt ; argv[]=/home/basalt/basalt/current/bin/basalt serve --config /home/basalt/basalt/basalt_config.json --api-key-file /home/basalt/basalt/api-key ; ... }
 	argvPart := line
 	if idx := strings.Index(line, "argv[]="); idx >= 0 {
 		argvPart = line[idx+len("argv[]="):]

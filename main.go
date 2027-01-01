@@ -290,7 +290,7 @@ WantedBy=default.target
 	}
 
 	if !detected.User {
-		uName := "core"
+		uName := "basalt"
 		if u, err := user.Current(); err == nil && u.Username != "" {
 			uName = u.Username
 		}

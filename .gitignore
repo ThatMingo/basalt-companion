@@ -1,6 +1,7 @@
 # Compiled binaries
 basalt-companion
 companion
+dist/
 
 # Credentials, secrets, and local backups
 *.hash

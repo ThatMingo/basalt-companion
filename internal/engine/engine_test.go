@@ -8,16 +8,16 @@ import (
 )
 
 func TestParseExecStartLine(t *testing.T) {
-	line := `{ path=/home/core/basalt/current/bin/basalt ; argv[]=/home/core/basalt/current/bin/basalt serve --config /home/core/basalt/basalt_config.json --api-key-file /home/core/basalt/api-key ; ignore_errors=no }`
+	line := `{ path=/home/basalt/basalt/current/bin/basalt ; argv[]=/home/basalt/basalt/current/bin/basalt serve --config /home/basalt/basalt/basalt_config.json --api-key-file /home/basalt/basalt/api-key ; ignore_errors=no }`
 	var out DiscoveredUnit
 	ParseExecStartLine(line, &out)
-	if out.InstallRoot != "/home/core/basalt" {
+	if out.InstallRoot != "/home/basalt/basalt" {
 		t.Fatalf("InstallRoot=%q", out.InstallRoot)
 	}
-	if out.ConfigPath != "/home/core/basalt/basalt_config.json" {
+	if out.ConfigPath != "/home/basalt/basalt/basalt_config.json" {
 		t.Fatalf("ConfigPath=%q", out.ConfigPath)
 	}
-	if out.APIKeyFile != "/home/core/basalt/api-key" {
+	if out.APIKeyFile != "/home/basalt/basalt/api-key" {
 		t.Fatalf("APIKeyFile=%q", out.APIKeyFile)
 	}
 }
